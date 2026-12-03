@@ -119,5 +119,6 @@ export function buildDataSourceOptions(): DataSourceOptions {
   };
 }
 
-export const AppDataSource = new DataSource(buildDataSourceOptions());
+/** Single DataSource export required by TypeORM CLI (`migration:show` / `migration:run`). */
+const AppDataSource = new DataSource(buildDataSourceOptions());
 export default AppDataSource;

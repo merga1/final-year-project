@@ -48,10 +48,7 @@ jobs:
           JWT_SECRET: ci-verify-strong-jwt-secret-key-2026
           # Prefer SQLite for migration:show when DATABASE_URL is unset
           DB_PATH: ./ci-verify.sqlite
-        run: |
-          npm run migration:show || true
-          # Assert migration files compile / are loadable via TypeORM CLI
-          npx ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:show -d src/database/data-source.ts
+        run: npm run migration:show
 
       - name: Integration tests
         env:
