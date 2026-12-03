@@ -8,6 +8,7 @@ import {
   WaterQualityChart,
 } from '../../components/usage-chart';
 import { Pagination } from '../../components/pagination';
+import { adminProxyFetch } from '../../lib/client-api';
 
 function ValveBadge({ state }: { state: string }) {
   const s = (state ?? '').toLowerCase();
@@ -84,7 +85,7 @@ export function UsageAnalyticsClient({
   qualityTrend?: Array<{ day: string; avgTurbidity: number; maxTurbidity: number; avgFlowRate: number }>;
   devices: any[];
   recentReadings?: any[];
-  token: string;
+  token?: string;
 }) {
   const [selectedMeter, setSelectedMeter] = useState<string>('all');
   const [currentUsage, setCurrentUsage] = useState<Array<{ day: string; usageLiters: string }>>(dailyUsage);
@@ -98,13 +99,10 @@ export function UsageAnalyticsClient({
     setSelectedMeter(meterId);
     setLoading(true);
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const url = meterId === 'all'
-        ? `${API}/api/admin/readings/daily`
-        : `${API}/api/admin/readings/daily?meterId=${meterId}`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const path = meterId === 'all'
+        ? '/api/admin/readings/daily'
+        : `/api/admin/readings/daily?meterId=${encodeURIComponent(meterId)}`;
+      const res = await adminProxyFetch(path);
       if (res.ok) {
         const data = await res.json();
         setCurrentUsage(data);

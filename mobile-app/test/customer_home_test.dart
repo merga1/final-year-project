@@ -43,6 +43,7 @@ class FakeMobileRepository implements MobileRepository {
     String priority, {
     String type = 'Sensor Issue',
     String description = '',
+    String? customerAddress,
   }) async {
     return SupportTicket(
       id: 'mock-1',
@@ -52,6 +53,23 @@ class FakeMobileRepository implements MobileRepository {
       createdAt: '2026-09-14T10:00:00Z',
       type: type,
       description: description,
+      customerAddress: customerAddress ?? '',
+    );
+  }
+
+  @override
+  Future<SupportTicket> decideInstallation(
+    String ticketId, {
+    required bool approve,
+    String? notes,
+  }) async {
+    return SupportTicket(
+      id: ticketId,
+      issue: 'Water Meter Request',
+      priority: 'Medium',
+      status: approve ? 'resolved' : 'in_progress',
+      createdAt: '2026-09-14T10:00:00Z',
+      notes: notes ?? '',
     );
   }
 
@@ -97,6 +115,16 @@ class DelayedMobileRepository implements MobileRepository {
     String priority, {
     String type = 'Sensor Issue',
     String description = '',
+    String? customerAddress,
+  }) async {
+    throw UnimplementedError();
+  }
+
+  @override
+  Future<SupportTicket> decideInstallation(
+    String ticketId, {
+    required bool approve,
+    String? notes,
   }) async {
     throw UnimplementedError();
   }

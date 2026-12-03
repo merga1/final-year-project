@@ -38,14 +38,16 @@ export class ReadingsController {
   }
 
   @Get('api/mobile/readings')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
   getMobileReadings(@CurrentUser() user: any) {
     // A customer without a meter must never fall through to "all meters".
     return user.meterId ? this.service.findByMeterId(user.meterId, 20) : [];
   }
 
   @Get('api/mobile/readings/daily')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
   getMobileDailyUsage(@CurrentUser() user: any) {
     return user.meterId ? this.service.getDailyUsage(user.meterId) : [];
   }

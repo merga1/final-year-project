@@ -1,25 +1,11 @@
+import * as path from 'path';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { getDatabaseUrl } from '../config/env';
-
-/**
- * DB_SSL (PostgreSQL only):
- *   disable  - no TLS
- *   require  - TLS without certificate verification (default; works with most hosted DBs)
- *   verify   - TLS with full certificate verification (recommended when the host CA is trusted)
- */
-function pgSsl() {
-  switch ((process.env.DB_SSL || 'require').toLowerCase()) {
-    case 'disable':
-      return false;
-    case 'verify':
-      return { rejectUnauthorized: true };
-    default:
-      return { rejectUnauthorized: false };
-  }
-}
+import { pgSslOption } from './data-source';
 
 const dbUrl = getDatabaseUrl();
+const migrations = [path.join(__dirname, 'migrations/*{.ts,.js}')];
 
 @Module({
   imports: [
@@ -29,16 +15,20 @@ const dbUrl = getDatabaseUrl();
             type: 'postgres',
             url: dbUrl,
             autoLoadEntities: true,
-            // Production schema changes should be deliberate: set DB_SYNC=true once to create tables.
-            synchronize: process.env.DB_SYNC === 'true',
-            ssl: pgSsl(),
+            // Production uses explicit versioned TypeORM migrations; never enable schema auto-sync by default.
+            synchronize: false,
+            migrations,
+            migrationsRun: process.env.DB_MIGRATIONS_RUN === 'true',
+            ssl: pgSslOption(),
             logging: false,
           }
         : {
             type: 'better-sqlite3',
             database: process.env.DB_PATH || './water.sqlite',
             autoLoadEntities: true,
-            synchronize: true,
+            synchronize: process.env.DB_SYNC === 'false' ? false : true,
+            migrations,
+            migrationsRun: process.env.DB_MIGRATIONS_RUN === 'true',
             logging: false,
           },
     ),

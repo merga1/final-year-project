@@ -31,4 +31,12 @@ export class CreateCustomerDto {
   @IsOptional()
   @IsString()
   zone?: string;
+
+  @IsOptional()
+  @IsString()
+  category?: string;
+
+  @IsOptional()
+  @IsString()
+  phone?: string;
 }

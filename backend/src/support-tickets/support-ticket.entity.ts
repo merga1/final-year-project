@@ -1,5 +1,5 @@
 import {
-  Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
+  Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index,
 } from 'typeorm';
 import { getDatabaseUrl } from '../config/env';
 
@@ -19,12 +19,14 @@ export type TicketStatus =
   | 'cancelled';
 
 @Entity('support_tickets')
+@Index('IDX_tickets_customer_status', ['customerId', 'status'])
+@Index('IDX_tickets_technician_status', ['technicianId', 'status'])
 export class SupportTicket {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
-  @Column()
-  customerId: string;
+  @Column({ type: 'varchar', nullable: true })
+  customerId: string | null;
 
   @Column({ default: 'Customer' })
   customerName: string;

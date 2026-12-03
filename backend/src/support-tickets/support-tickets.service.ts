@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { SupportTicket } from './support-ticket.entity';
@@ -6,6 +6,7 @@ import { Customer } from '../customers/customer.entity';
 import { Device } from '../devices/device.entity';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TechniciansService } from '../technicians/technicians.service';
+import { AuditService } from '../audit/audit.service';
 import {
   AdminCreateTicketDto, AdminUpdateTicketDto, TechnicianTransitionDto,
 } from './dto/ticket.dto';
@@ -21,6 +22,7 @@ export class SupportTicketsService {
     private readonly deviceRepo: Repository<Device>,
     private readonly notifications: NotificationsService,
     private readonly technicians: TechniciansService,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
   findAll() {
@@ -78,6 +80,26 @@ export class SupportTicketsService {
   }
 
   async createAdminTicket(dto: AdminCreateTicketDto) {
+    let resolvedCustomerId: string | null = dto.customerId?.trim() || null;
+    if (resolvedCustomerId === 'admin-escalated') resolvedCustomerId = null;
+
+    let resolvedCustomerName = dto.customerName?.trim() || '';
+    let resolvedAddress = dto.customerAddress;
+
+    if (!resolvedCustomerId && dto.deviceId) {
+      const dev =
+        (await this.deviceRepo.findOneBy({ meterId: dto.deviceId }).catch(() => null)) ??
+        (await this.deviceRepo.findOneBy({ id: dto.deviceId }).catch(() => null));
+      if (dev?.customerId) resolvedCustomerId = dev.customerId;
+    }
+    if (resolvedCustomerId && !resolvedCustomerName) {
+      const cust = await this.customerRepo.findOneBy({ id: resolvedCustomerId }).catch(() => null);
+      if (cust) {
+        resolvedCustomerName = cust.name;
+        resolvedAddress = resolvedAddress ?? cust.address;
+      }
+    }
+
     let technicianName = dto.technicianName;
     if (dto.technicianId && !technicianName) {
       technicianName = (await this.technicians.findOne(dto.technicianId).catch(() => null))?.name;
@@ -86,20 +108,20 @@ export class SupportTicketsService {
     const now = new Date();
     const saved = await this.repo.save(
       this.repo.create({
-        customerId: dto.customerId,
-        customerName: dto.customerName,
+        customerId: resolvedCustomerId,
+        customerName: resolvedCustomerName || (dto.deviceId ? `Meter ${dto.deviceId}` : 'Operations'),
         type: dto.type,
         issue: dto.issue,
         description: dto.description,
         priority: dto.priority,
-        customerAddress: dto.customerAddress,
+        customerAddress: resolvedAddress,
         deviceId: dto.deviceId,
         status,
         subject: dto.subject || dto.issue || dto.description || 'Alert Escalation',
         technicianId: dto.technicianId ?? null,
         technicianName: technicianName ?? null,
         assignedAt: dto.technicianId ? now : null,
-        statusHistory: JSON.stringify([{ status, at: now.toISOString(), note: 'Created by Admin from Alert dispatch' }]),
+        statusHistory: JSON.stringify([{ status, at: now.toISOString(), note: 'Created by Admin' }]),
       }),
     );
     if (dto.technicianId) {
@@ -113,6 +135,26 @@ export class SupportTicketsService {
         relatedId: saved.id,
       });
     }
+    if (saved.customerId) {
+      await this.notifications.create({
+        userId: saved.customerId,
+        audience: 'customer',
+        type: 'ticket_status',
+        title: 'Support ticket created',
+        message: dto.technicianId
+          ? `A support ticket was opened for your meter and assigned to ${technicianName ?? 'a technician'}.`
+          : 'A support ticket was opened for your account by operations.',
+        relatedId: saved.id,
+      });
+    }
+    await this.audit?.record({
+      actor: 'Admin',
+      action: 'TICKET_CREATED',
+      category: 'TICKET',
+      targetEntity: saved.id,
+      details: `Admin created ${saved.type} ticket (status=${saved.status}, tech=${technicianName ?? 'unassigned'})`,
+      status: 'SUCCESS',
+    });
     return saved;
   }
 
@@ -141,19 +183,29 @@ export class SupportTicketsService {
     const saved = await this.repo.save(ticket);
 
     if (saved.customerId) {
-      try {
-        await this.notifications.create({
-          userId: saved.customerId,
-          audience: 'customer',
-          type: 'ticket_received',
-          title: 'Request received',
-          message: 'Your request is in the admin queue. An admin will assign a technician.',
-          relatedId: saved.id,
-        });
-      } catch {
-        // Notifications are non-fatal; the ticket itself was saved.
-      }
+      await this.notifications.create({
+        userId: saved.customerId,
+        audience: 'customer',
+        type: 'ticket_received',
+        title: 'Request received',
+        message: 'Your request is in the admin queue. An admin will assign a technician.',
+        relatedId: saved.id,
+      });
     }
+    await this.notifications.notifyAdmins({
+      type: 'ticket_created',
+      title: 'New support ticket',
+      message: `${saved.customerName} submitted a ${saved.type} request (${saved.priority} priority).`,
+      relatedId: saved.id,
+    });
+    await this.audit?.record({
+      actor: saved.customerName || saved.customerId || 'Customer',
+      action: 'CUSTOMER_TICKET_CREATED',
+      category: 'TICKET',
+      targetEntity: saved.id,
+      details: `Customer submitted ${saved.type} ticket (${saved.priority} priority)`,
+      status: 'SUCCESS',
+    });
     return saved;
   }
 
@@ -271,37 +323,50 @@ export class SupportTicketsService {
     await this.repo.update(id, updatePayload);
     const after = await this.repo.findOneBy({ id });
 
-    // 5. Notifications dispatch with safe try/catch
-    if (after && (data.technicianId || data.status) && after.customerId) {
-      try {
-        await this.notifications.create({
-          userId: after.customerId,
-          audience: 'customer',
-          type: data.technicianId ? 'ticket_assignment' : 'ticket_status',
-          title: data.technicianId ? 'Ticket updated' : 'Ticket status updated',
-          message: data.technicianId
-            ? `${after.technicianName ?? 'A technician'} is assigned to your ticket.`
-            : `Your ticket is now ${after.status}.`,
-          relatedId: after.id,
-        }).catch(() => {});
-      } catch {
-        // non-fatal
-      }
+    // 5. Notifications dispatch
+    if (after && (data.technicianId !== undefined || data.status !== undefined) && after.customerId) {
+      await this.notifications.create({
+        userId: after.customerId,
+        audience: 'customer',
+        type: data.technicianId ? 'ticket_assignment' : 'ticket_status',
+        title: data.technicianId ? 'Technician assigned' : 'Ticket status updated',
+        message: data.technicianId
+          ? `${after.technicianName ?? 'A technician'} is assigned to your ticket.`
+          : `Your ticket is now ${after.status.replace(/_/g, ' ')}.`,
+        relatedId: after.id,
+      });
     }
 
-    if (after?.technicianId && data.technicianId) {
-      try {
+    if (data.technicianId && after?.technicianId) {
+      await this.notifications.create({
+        userId: after.technicianId,
+        audience: 'technician',
+        type: 'ticket_assignment',
+        title: before.technicianId && before.technicianId !== after.technicianId
+          ? 'Ticket reassigned to you'
+          : 'New ticket assigned',
+        message: `${after.type}: ${after.description ?? after.issue}`,
+        relatedId: after.id,
+      });
+      if (before.technicianId && before.technicianId !== after.technicianId) {
         await this.notifications.create({
-          userId: after.technicianId,
+          userId: before.technicianId,
           audience: 'technician',
-          type: 'ticket_assignment',
-          title: 'Ticket assigned',
-          message: `${after.type}: ${after.description ?? after.issue}`,
+          type: 'ticket_status',
+          title: 'Ticket reassigned',
+          message: `Ticket "${after.type}" was reassigned to another technician.`,
           relatedId: after.id,
-        }).catch(() => {});
-      } catch {
-        // non-fatal
+        });
       }
+    } else if (data.status && after?.technicianId && data.status !== before.status) {
+      await this.notifications.create({
+        userId: after.technicianId,
+        audience: 'technician',
+        type: 'ticket_status',
+        title: 'Ticket status updated by admin',
+        message: `Ticket "${after.type}" is now ${after.status.replace(/_/g, ' ')}.`,
+        relatedId: after.id,
+      });
     }
 
     return after;
@@ -372,6 +437,12 @@ export class SupportTicketsService {
           relatedId: ticket.id,
         }).catch(() => {});
       }
+      await this.notifications.notifyAdmins({
+        type: 'ticket_resolved',
+        title: 'Ticket approved by customer',
+        message: `${ticket.customerName} approved ${ticket.type}; ticket is now resolved.`,
+        relatedId: ticket.id,
+      });
     } else {
       ticket.status = 'in_progress';
       ticket.rejectionReason = notes?.trim() || 'Customer rejected the completed work';
@@ -391,6 +462,12 @@ export class SupportTicketsService {
           relatedId: ticket.id,
         }).catch(() => {});
       }
+      await this.notifications.notifyAdmins({
+        type: 'ticket_status',
+        title: 'Customer requested rework',
+        message: `${ticket.customerName} rejected completed work on ${ticket.type}: ${ticket.rejectionReason}`,
+        relatedId: ticket.id,
+      });
     }
 
     history.push({
@@ -465,6 +542,12 @@ export class SupportTicketsService {
         if (!device && ticket.customerId) {
           device = await this.deviceRepo.findOneBy({ customerId: ticket.customerId });
         }
+        if (!device && ticket.customerId) {
+          const customer = await this.customerRepo.findOneBy({ id: ticket.customerId });
+          if (customer?.meterId) {
+            device = await this.deviceRepo.findOneBy({ meterId: customer.meterId });
+          }
+        }
         if (!device) {
           throw new BadRequestException(
             'Assign/link a water meter before completing this installation',
@@ -509,19 +592,57 @@ export class SupportTicketsService {
     history.push({ status: ticket.status, at: now.toISOString(), by: technicianId });
     ticket.statusHistory = JSON.stringify(history);
     const saved = await this.repo.save(ticket);
-    const customerMessage =
-      saved.status === 'awaiting_customer'
-        ? 'A technician completed your ticket. Open it and approve to finish, or reject if something is wrong.'
-        : `Your ticket is now ${saved.status}.`;
-    await this.notifications.create({
-      userId: saved.customerId,
-      audience: 'customer',
-      type: 'ticket_status',
-      title: saved.status === 'awaiting_customer'
-        ? 'Approve completed work'
-        : 'Support ticket updated',
-      message: customerMessage,
-      relatedId: saved.id,
+
+    if (requested === 'rejected') {
+      if (saved.customerId) {
+        await this.notifications.create({
+          userId: saved.customerId,
+          audience: 'customer',
+          type: 'ticket_status',
+          title: 'Reassigning technician',
+          message: 'Your ticket was returned to the operations queue for technician reassignment.',
+          relatedId: saved.id,
+        });
+      }
+      await this.notifications.notifyAdmins({
+        type: 'ticket_rejected',
+        title: 'Technician declined ticket',
+        message: `${saved.customerName}'s ${saved.type} ticket was declined: ${saved.rejectionReason}`,
+        relatedId: saved.id,
+      });
+    } else {
+      const customerMessage =
+        saved.status === 'awaiting_customer'
+          ? 'A technician completed your ticket. Open it and approve to finish, or reject if something is wrong.'
+          : `Your ticket is now ${saved.status.replace(/_/g, ' ')}.`;
+      if (saved.customerId) {
+        await this.notifications.create({
+          userId: saved.customerId,
+          audience: 'customer',
+          type: 'ticket_status',
+          title: saved.status === 'awaiting_customer'
+            ? 'Approve completed work'
+            : 'Support ticket updated',
+          message: customerMessage,
+          relatedId: saved.id,
+        });
+      }
+      if (saved.status === 'awaiting_customer') {
+        await this.notifications.notifyAdmins({
+          type: 'ticket_status',
+          title: 'Work completed — awaiting customer',
+          message: `${saved.technicianName ?? 'Technician'} marked ${saved.customerName}'s ${saved.type} ticket complete.`,
+          relatedId: saved.id,
+        });
+      }
+    }
+    await this.audit?.record({
+      actor: saved.technicianName || technicianId,
+      action: 'TICKET_TRANSITIONED',
+      category: 'TICKET',
+      targetEntity: saved.id,
+      details: `Technician transitioned ticket to ${saved.status}`,
+      status: 'SUCCESS',
     });
     return saved;
   }

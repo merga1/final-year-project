@@ -1,4 +1,4 @@
-name: Auto Deploy to Vercel
+name: Verify & Deploy
 
 on:
   push:
@@ -7,12 +7,118 @@ on:
     paths:
       - 'backend/**'
       - 'admin-dashboard/**'
+      - 'mobile-app/**'
+      - '.github/workflows/deploy.yml'
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - 'admin-dashboard/**'
+      - 'mobile-app/**'
       - '.github/workflows/deploy.yml'
   workflow_dispatch:
 
 jobs:
+  verify-backend:
+    name: Backend typecheck, migrations & tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Migration status check
+        env:
+          JWT_SECRET: ci-verify-strong-jwt-secret-key-2026
+          # Prefer SQLite for migration:show when DATABASE_URL is unset
+          DB_PATH: ./ci-verify.sqlite
+        run: |
+          npm run migration:show || true
+          # Assert migration files compile / are loadable via TypeORM CLI
+          npx ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:show -d src/database/data-source.ts
+
+      - name: Integration tests
+        env:
+          NODE_ENV: test
+          JWT_SECRET: ci-verify-strong-jwt-secret-key-2026
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  verify-admin:
+    name: Admin dashboard typecheck & build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin-dashboard
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: admin-dashboard/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Typecheck
+        run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Build
+        env:
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: npm run build
+
+  verify-mobile:
+    name: Flutter analyze & test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile-app
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Unit tests
+        run: flutter test
+
   deploy-backend:
     name: Deploy Backend API
+    needs: [verify-backend]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -60,6 +166,8 @@ jobs:
 
   deploy-frontend:
     name: Deploy Admin Dashboard
+    needs: [verify-admin]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code

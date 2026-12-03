@@ -18,10 +18,38 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     _future = widget.repo.fetchNotifications();
   }
 
+  Future<void> _reload() async {
+    setState(() {
+      _future = widget.repo.fetchNotifications();
+    });
+    await _future;
+  }
+
   Future<void> _markRead(AppNotification notification) async {
     if (notification.read) return;
-    await widget.repo.markNotificationRead(notification.id);
-    if (mounted) setState(() => _future = widget.repo.fetchNotifications());
+    try {
+      await widget.repo.markNotificationRead(notification.id);
+      if (mounted) _reload();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not mark notification read: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _markAllRead() async {
+    try {
+      await widget.repo.markAllNotificationsRead();
+      if (mounted) _reload();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not mark all read: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -31,10 +59,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         title: const Text('Notifications', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           TextButton(
-            onPressed: () async {
-              await widget.repo.markAllNotificationsRead();
-              if (mounted) setState(() => _future = widget.repo.fetchNotifications());
-            },
+            onPressed: _markAllRead,
             child: const Text('Mark all read', style: TextStyle(color: Colors.white)),
           ),
         ],
@@ -45,11 +70,39 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           if (snapshot.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (snapshot.hasError) return Center(child: Text('Could not load notifications: ${snapshot.error}'));
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.notifications_off_outlined, size: 48, color: Colors.grey),
+                    const SizedBox(height: 10),
+                    Text('Could not load notifications: ${snapshot.error}', textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    FilledButton(onPressed: _reload, child: const Text('Retry')),
+                  ],
+                ),
+              ),
+            );
+          }
           final items = snapshot.data ?? [];
-          if (items.isEmpty) return const Center(child: Text('No notifications yet.'));
+          if (items.isEmpty) {
+            return RefreshIndicator(
+              onRefresh: _reload,
+              child: ListView(
+                children: const [
+                  SizedBox(height: 140),
+                  Icon(Icons.notifications_none_rounded, size: 48, color: Color(0xFF94A3B8)),
+                  SizedBox(height: 10),
+                  Center(child: Text('No notifications yet.', style: TextStyle(color: Color(0xFF64748B)))),
+                ],
+              ),
+            );
+          }
           return RefreshIndicator(
-            onRefresh: () async => setState(() => _future = widget.repo.fetchNotifications()),
+            onRefresh: _reload,
             child: ListView.separated(
               padding: const EdgeInsets.all(16),
               itemCount: items.length,

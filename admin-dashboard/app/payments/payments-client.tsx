@@ -6,9 +6,10 @@ import { Pagination } from '../../components/pagination';
 
 function PaymentStatusBadge({ status }: { status: string }) {
   const s = (status ?? '').toLowerCase();
-  if (s === 'verified') return <span className="status-badge status-ok">Verified</span>;
-  if (s === 'pending') return <span className="status-badge status-warn">Pending</span>;
-  if (s === 'failed') return <span className="status-badge status-danger">Failed</span>;
+  if (s === 'verified' || s === 'paid') return <span className="status-badge status-ok">{s === 'paid' ? 'Paid' : 'Verified'}</span>;
+  if (s === 'pending' || s === 'processing') return <span className="status-badge status-warn">{s === 'processing' ? 'Processing' : 'Pending'}</span>;
+  if (s === 'failed' || s === 'disputed') return <span className="status-badge status-danger">{s === 'disputed' ? 'Disputed' : 'Failed'}</span>;
+  if (s === 'refunded') return <span className="status-badge status-info">Refunded</span>;
   return <span className="status-badge status-muted">{status || 'Unknown'}</span>;
 }
 

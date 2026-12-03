@@ -47,6 +47,11 @@ class MobileHomeData {
     this.userId = '',
     this.flowRateLpm = 0.0,
     this.turbidityNtu = 0.0,
+    this.ph,
+    this.conductivityUsCm,
+    this.residualChlorineMgL,
+    this.temperatureC,
+    this.waterQualityPanelComplete = false,
     this.monthlyConsumptionLiters = 1002.0,
     this.dailyConsumptionLiters = 0.0,
     this.valveState = 'OPEN',
@@ -71,6 +76,11 @@ class MobileHomeData {
   final String meterId;
   final double flowRateLpm;
   final double turbidityNtu;
+  final double? ph;
+  final double? conductivityUsCm;
+  final double? residualChlorineMgL;
+  final double? temperatureC;
+  final bool waterQualityPanelComplete;
   final double monthlyConsumptionLiters;
   final double dailyConsumptionLiters;
   final String valveState;
@@ -98,6 +108,12 @@ class MobileHomeData {
       meterId: json['meterId'] as String? ?? 'Not assigned',
       flowRateLpm: (json['flowRateLpm'] as num?)?.toDouble() ?? 0.0,
       turbidityNtu: (json['turbidityNtu'] as num?)?.toDouble() ?? 0.0,
+      ph: (json['ph'] as num?)?.toDouble(),
+      conductivityUsCm: (json['conductivityUsCm'] as num?)?.toDouble(),
+      residualChlorineMgL: (json['residualChlorineMgL'] as num?)?.toDouble(),
+      temperatureC: (json['temperatureC'] as num?)?.toDouble(),
+      waterQualityPanelComplete:
+          json['waterQualityPanelComplete'] as bool? ?? false,
       monthlyConsumptionLiters:
           (json['monthlyConsumptionLiters'] as num?)?.toDouble() ?? 0,
       dailyConsumptionLiters:

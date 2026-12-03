@@ -27,10 +27,10 @@ export class CreateCustomerTicketDto {
 }
 
 export class AdminCreateTicketDto extends CreateCustomerTicketDto {
-  @IsString() customerId: string;
+  @IsOptional() @IsString() customerId?: string | null;
   @IsOptional() @IsString() customerName?: string;
-  @IsOptional() @IsString() technicianId?: string;
-  @IsOptional() @IsString() technicianName?: string;
+  @IsOptional() @IsString() technicianId?: string | null;
+  @IsOptional() @IsString() technicianName?: string | null;
   @IsOptional() @Transform(lower) @IsIn(TICKET_STATUSES) status?: string;
 }
 

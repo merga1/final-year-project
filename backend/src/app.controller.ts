@@ -27,7 +27,8 @@ export class AppController {
   }
 
   @Get('api/mobile/home')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
   getMobileHome(@CurrentUser() user: any) {
     return this.appService.getMobileHome(user.sub, user.meterId);
   }

@@ -3,14 +3,9 @@
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { adminProxyFetch } from '../../../lib/client-api';
 
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
-
-export function RegisterDeviceClient({ token }: { token?: string }) {
+export function RegisterDeviceClient(_props: { token?: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -29,11 +24,8 @@ export function RegisterDeviceClient({ token }: { token?: string }) {
     }
 
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = token || getCookie('sw_token');
-      const res = await fetch(`${API}/api/admin/devices`, {
+      const res = await adminProxyFetch('/api/admin/devices', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
       if (!res.ok) {

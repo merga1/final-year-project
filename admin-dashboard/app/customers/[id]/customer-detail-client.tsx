@@ -3,12 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
+import { adminProxyFetch } from '../../../lib/client-api';
 
 function StatusBadge({ status }: { status?: string }) {
   const s = (status ?? 'active').toLowerCase();
@@ -21,11 +16,10 @@ function StatusBadge({ status }: { status?: string }) {
 export function CustomerDetailClient({
   customer,
   devices,
-  token,
 }: {
   customer: any;
   devices: any[];
-  token: string;
+  token?: string;
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
@@ -42,11 +36,8 @@ export function CustomerDetailClient({
     setError('');
     setSuccess('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/customers/${customer.id}`, {
+      const res = await adminProxyFetch(`/api/admin/customers/${customer.id}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
       if (!res.ok) {

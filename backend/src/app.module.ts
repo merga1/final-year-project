@@ -13,6 +13,11 @@ import { SupportTicketsModule } from './support-tickets/support-tickets.module';
 import { TechniciansModule } from './technicians/technicians.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { AuditModule } from './audit/audit.module';
+import { GisModule } from './gis/gis.module';
+import { DistributionModule } from './distribution/distribution.module';
+import { NrwModule } from './nrw/nrw.module';
+import { InventoryModule } from './inventory/inventory.module';
+import { ReportsModule } from './reports/reports.module';
 
 @Module({
   imports: [
@@ -28,6 +33,11 @@ import { AuditModule } from './audit/audit.module';
     TechniciansModule,
     NotificationsModule,
     AuditModule,
+    GisModule,
+    DistributionModule,
+    NrwModule,
+    InventoryModule,
+    ReportsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

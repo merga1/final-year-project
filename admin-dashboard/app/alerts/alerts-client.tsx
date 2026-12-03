@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Pagination } from '../../components/pagination';
+import { adminProxyFetch } from '../../lib/client-api';
 
 function formatAlertType(type: string) {
   const norm = (type ?? '').toLowerCase().replace(/_/g, ' ');
@@ -18,9 +19,18 @@ function formatAlertType(type: string) {
   }
   if (norm.includes('leak')) {
     return {
-      label: 'Leak Detected',
+      label: 'Possible Leak Detected',
       category: 'leak',
       color: '#dc2626',
+      bg: '#fef2f2',
+      border: '#fecaca',
+    };
+  }
+  if (norm.includes('suspicious')) {
+    return {
+      label: 'Suspicious Reading',
+      category: 'tamper',
+      color: '#b91c1c',
       bg: '#fef2f2',
       border: '#fecaca',
     };
@@ -142,22 +152,15 @@ function formatLastSeen(dateStr?: string | null) {
   }
 }
 
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
-
 export function AlertsClient({
   alerts,
   technicians = [],
   customers = [],
-  token,
 }: {
   alerts: any[];
   technicians?: any[];
   customers?: any[];
-  token: string;
+  token?: string;
 }) {
   const router = useRouter();
   const [localAlerts, setLocalAlerts] = useState<any[]>(alerts);
@@ -239,11 +242,8 @@ export function AlertsClient({
     setAckingId(id);
     setError('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/alerts/${id}/acknowledge`, {
+      const res = await adminProxyFetch(`/api/admin/alerts/${id}/acknowledge`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
       });
       if (!res.ok) throw new Error('Failed to acknowledge');
       setLocalAlerts(prev => prev.map(a => (a.id === id ? { ...a, acknowledged: true } : a)));
@@ -296,15 +296,14 @@ export function AlertsClient({
     setDispatchError('');
 
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-
       const tech = (technicians || []).find((techItem: any) => techItem.id === selectedTechId);
-      const custId = dispatchModalAlert.customerId || customers[0]?.id || 'admin-escalated';
-      const custName = dispatchModalAlert.customerName || (customers.find((c: any) => c.id === custId)?.name) || 'Customer';
+      const custId = dispatchModalAlert.customerId ?? null;
+      const custName =
+        dispatchModalAlert.customerName ||
+        (custId ? customers.find((c: any) => c.id === custId)?.name : null) ||
+        (dispatchModalAlert.meterId ? `Meter ${dispatchModalAlert.meterId}` : 'Unassigned Meter');
 
-      const payload = {
-        customerId: custId,
+      const payload: Record<string, any> = {
         customerName: custName,
         deviceId: dispatchModalAlert.meterId ?? dispatchModalAlert.deviceId,
         type: ticketType,
@@ -316,13 +315,10 @@ export function AlertsClient({
         technicianName: tech ? tech.name : null,
         status: selectedTechId ? 'assigned' : 'pending',
       };
+      if (custId) payload.customerId = custId;
 
-      const res = await fetch(`${API}/api/admin/support-tickets`, {
+      const res = await adminProxyFetch('/api/admin/support-tickets', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${t}`,
-          'Content-Type': 'application/json',
-        },
         body: JSON.stringify(payload),
       });
 
@@ -335,9 +331,8 @@ export function AlertsClient({
 
       // If auto-acknowledge is checked, acknowledge the alert
       if (autoAcknowledgeAlert && !dispatchModalAlert.acknowledged) {
-        await fetch(`${API}/api/admin/alerts/${dispatchModalAlert.id}/acknowledge`, {
+        await adminProxyFetch(`/api/admin/alerts/${dispatchModalAlert.id}/acknowledge`, {
           method: 'PATCH',
-          headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         }).catch(() => {});
       }
 

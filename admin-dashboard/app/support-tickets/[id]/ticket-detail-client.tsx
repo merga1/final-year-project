@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { adminProxyFetch } from '../../../lib/client-api';
 
 const STATUS_LABELS: Record<string, string> = {
   pending: 'Awaiting Admin',
@@ -26,24 +27,17 @@ const STATUS_CLASS: Record<string, string> = {
   closed: 'status-badge status-muted',
 };
 
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
-
 export function TicketDetailClient({
   ticket,
   customer,
   technicians,
   devices = [],
-  token,
 }: {
   ticket: any;
   customer?: any;
   technicians: any[];
   devices?: any[];
-  token: string;
+  token?: string;
 }) {
   const router = useRouter();
   const rawStatus = (ticket.status ?? 'pending').toLowerCase().replace(/\s+/g, '_');
@@ -85,11 +79,8 @@ export function TicketDetailClient({
     setError('');
     setSuccess('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/support-tickets/${ticket.id}`, {
+      const res = await adminProxyFetch(`/api/admin/support-tickets/${ticket.id}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
       });
       if (!res.ok) {
@@ -128,12 +119,9 @@ export function TicketDetailClient({
     setError('');
     setSuccess('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
       if (ticket.customerId) {
-        const res = await fetch(`${API}/api/admin/customers/${ticket.customerId}`, {
+        const res = await adminProxyFetch(`/api/admin/customers/${ticket.customerId}`, {
           method: 'PATCH',
-          headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ meterId: selectedMeter, accountStatus: 'active' }),
         });
         if (!res.ok) {

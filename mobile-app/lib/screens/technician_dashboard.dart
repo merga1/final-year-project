@@ -1,8 +1,45 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../core/auth_service.dart';
 import '../models/technician_models.dart';
 import '../services/technician_repository.dart';
+
+typedef GpsLocationProvider
+    = Future<({double latitude, double longitude, double? accuracyMeters})>
+        Function();
+
+Future<({double latitude, double longitude, double? accuracyMeters})>
+    _defaultGpsLocationProvider() async {
+  final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+  if (!serviceEnabled) {
+    throw Exception(
+        'Location services (GPS) are turned off. Enable GPS on your device and try again.');
+  }
+  var permission = await Geolocator.checkPermission();
+  if (permission == LocationPermission.denied) {
+    permission = await Geolocator.requestPermission();
+  }
+  if (permission == LocationPermission.denied) {
+    throw Exception(
+        'Location permission denied. Allow location access to capture meter GPS coordinates.');
+  }
+  if (permission == LocationPermission.deniedForever) {
+    throw Exception(
+        'Location permission is permanently denied. Enable it in app settings or enter coordinates manually.');
+  }
+  final pos = await Geolocator.getCurrentPosition(
+    locationSettings: const LocationSettings(
+      accuracy: LocationAccuracy.high,
+      timeLimit: Duration(seconds: 15),
+    ),
+  );
+  return (
+    latitude: pos.latitude,
+    longitude: pos.longitude,
+    accuracyMeters: pos.accuracy,
+  );
+}
 
 class TechnicianShell extends StatefulWidget {
   const TechnicianShell({
@@ -10,11 +47,13 @@ class TechnicianShell extends StatefulWidget {
     required this.repo,
     required this.auth,
     required this.onLogout,
+    this.locationProvider,
   });
 
   final TechnicianRepository repo;
   final AuthService auth;
   final VoidCallback onLogout;
+  final GpsLocationProvider? locationProvider;
 
   @override
   State<TechnicianShell> createState() => _TechnicianShellState();
@@ -29,12 +68,32 @@ class _TechDrawerData {
 
 class _TechnicianShellState extends State<TechnicianShell> {
   int _index = 0;
+  int _unreadCount = 0;
+  int _notifRefreshTick = 0;
   late Future<_TechDrawerData> _drawerFuture;
 
   @override
   void initState() {
     super.initState();
     _drawerFuture = _loadDrawer();
+    _refreshUnreadCount();
+  }
+
+  Future<void> _refreshUnreadCount() async {
+    try {
+      final res = await widget.repo.fetchNotificationResult();
+      if (mounted) setState(() => _unreadCount = res.unread);
+    } catch (_) {}
+  }
+
+  void _selectTab(int index) {
+    setState(() {
+      _index = index;
+      if (index == 2) {
+        _notifRefreshTick++;
+      }
+    });
+    _refreshUnreadCount();
   }
 
   Future<_TechDrawerData> _loadDrawer() async {
@@ -105,8 +164,16 @@ class _TechnicianShellState extends State<TechnicianShell> {
     const titles = ['Technician Home', 'My Tickets', 'Notifications'];
     final pages = [
       TechnicianHome(repo: widget.repo),
-      TechnicianTickets(repo: widget.repo),
-      TechnicianNotifications(repo: widget.repo),
+      TechnicianTickets(
+        repo: widget.repo,
+        locationProvider: widget.locationProvider,
+        onTicketChanged: _refreshUnreadCount,
+      ),
+      TechnicianNotifications(
+        repo: widget.repo,
+        refreshTick: _notifRefreshTick,
+        onNotificationsChanged: _refreshUnreadCount,
+      ),
     ];
 
     return Scaffold(
@@ -117,9 +184,13 @@ class _TechnicianShellState extends State<TechnicianShell> {
         actions: [
           if (_index != 2)
             IconButton(
-              icon: const Icon(Icons.notifications_none),
+              icon: Badge.count(
+                count: _unreadCount,
+                isLabelVisible: _unreadCount > 0,
+                child: const Icon(Icons.notifications_none),
+              ),
               tooltip: 'Notifications',
-              onPressed: () => setState(() => _index = 2),
+              onPressed: () => _selectTab(2),
             ),
         ],
       ),
@@ -174,7 +245,7 @@ class _TechnicianShellState extends State<TechnicianShell> {
               ListTile(
                 leading: const Icon(Icons.person_outline),
                 title: const Text('My profile'),
-                subtitle: Text(
+                subtitle: const Text(
                     'Specialization, zone and repair history'),
                 onTap: _openProfile,
               ),
@@ -194,19 +265,27 @@ class _TechnicianShellState extends State<TechnicianShell> {
       body: IndexedStack(index: _index, children: pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() => _index = index),
-        destinations: const [
-          NavigationDestination(
+        onDestinationSelected: _selectTab,
+        destinations: [
+          const NavigationDestination(
               icon: Icon(Icons.home_outlined),
               selectedIcon: Icon(Icons.home),
               label: 'Home'),
-          NavigationDestination(
+          const NavigationDestination(
               icon: Icon(Icons.assignment_outlined),
               selectedIcon: Icon(Icons.assignment),
               label: 'My Tickets'),
           NavigationDestination(
-              icon: Icon(Icons.notifications_none),
-              selectedIcon: Icon(Icons.notifications),
+              icon: Badge.count(
+                count: _unreadCount,
+                isLabelVisible: _unreadCount > 0,
+                child: const Icon(Icons.notifications_none),
+              ),
+              selectedIcon: Badge.count(
+                count: _unreadCount,
+                isLabelVisible: _unreadCount > 0,
+                child: const Icon(Icons.notifications),
+              ),
               label: 'Notifications'),
         ],
       ),
@@ -465,8 +544,15 @@ class _MetricCard extends StatelessWidget {
 }
 
 class TechnicianTickets extends StatefulWidget {
-  const TechnicianTickets({super.key, required this.repo});
+  const TechnicianTickets({
+    super.key,
+    required this.repo,
+    this.locationProvider,
+    this.onTicketChanged,
+  });
   final TechnicianRepository repo;
+  final GpsLocationProvider? locationProvider;
+  final VoidCallback? onTicketChanged;
 
   @override
   State<TechnicianTickets> createState() => _TechnicianTicketsState();
@@ -482,8 +568,10 @@ class _TechnicianTicketsState extends State<TechnicianTickets> {
     _future = widget.repo.fetchTickets();
   }
 
-  void _reload() => setState(
-      () => _future = widget.repo.fetchTickets(status: _filter));
+  void _reload() {
+    setState(() => _future = widget.repo.fetchTickets(status: _filter));
+    widget.onTicketChanged?.call();
+  }
 
   @override
   Widget build(BuildContext context) => Column(
@@ -562,7 +650,11 @@ class _TechnicianTicketsState extends State<TechnicianTickets> {
                               context,
                               MaterialPageRoute(
                                   builder: (_) => TechnicianTicketDetail(
-                                      repo: widget.repo, ticket: ticket)),
+                                        repo: widget.repo,
+                                        ticket: ticket,
+                                        locationProvider:
+                                            widget.locationProvider,
+                                      )),
                             );
                             _reload();
                           },
@@ -669,10 +761,12 @@ class TechnicianTicketDetail extends StatefulWidget {
     super.key,
     required this.repo,
     required this.ticket,
+    this.locationProvider,
   });
 
   final TechnicianRepository repo;
   final TechnicianTicket ticket;
+  final GpsLocationProvider? locationProvider;
 
   @override
   State<TechnicianTicketDetail> createState() =>
@@ -680,19 +774,23 @@ class TechnicianTicketDetail extends StatefulWidget {
 }
 
 class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
+  late TechnicianTicket _ticket = widget.ticket;
   bool _loading = false;
+  bool _deviceLoading = true;
+  String? _deviceError;
   TechnicianDeviceSnapshot? _deviceSnapshot;
 
   bool get _isMeterInstall {
-    final type = widget.ticket.type.toLowerCase();
-    final issue = widget.ticket.issue.toLowerCase();
+    final type = _ticket.type.toLowerCase();
+    final issue = _ticket.issue.toLowerCase();
     return type.contains('water meter') || issue.contains('water meter');
   }
 
   bool get _hasMeterLocation =>
       _deviceSnapshot?.latitude != null && _deviceSnapshot?.longitude != null;
 
-  bool get _canMarkComplete => !_isMeterInstall || _hasMeterLocation;
+  bool get _canMarkComplete =>
+      !_isMeterInstall || (!_deviceLoading && _hasMeterLocation);
 
   @override
   void initState() {
@@ -701,11 +799,27 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
   }
 
   Future<void> _loadDevice() async {
+    if (mounted) {
+      setState(() {
+        _deviceLoading = true;
+        _deviceError = null;
+      });
+    }
     try {
-      final snap = await widget.repo.fetchDevice(widget.ticket.id);
-      if (mounted) setState(() => _deviceSnapshot = snap);
-    } catch (_) {
-      // non-fatal — location card shows gracefully without it
+      final snap = await widget.repo.fetchDevice(_ticket.id);
+      if (mounted) {
+        setState(() {
+          _deviceSnapshot = snap;
+          _deviceLoading = false;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _deviceLoading = false;
+          _deviceError = e.toString().replaceFirst('Exception: ', '');
+        });
+      }
     }
   }
 
@@ -733,16 +847,20 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
       {String? notes, String? rejectionReason, String? progressNotes}) async {
     setState(() => _loading = true);
     try {
-      await widget.repo.updateTicket(widget.ticket.id, {
+      final updated = await widget.repo.updateTicket(_ticket.id, {
         'status': status,
         if (notes != null) 'notes': notes,
         if (rejectionReason != null) 'rejectionReason': rejectionReason,
         if (progressNotes != null) 'progressNotes': progressNotes,
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Ticket ${_titleCase(status)} update saved')));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ticket ${_titleCase(status)} update saved')));
+      if (status == 'rejected' || status == 'awaiting_customer') {
         Navigator.pop(context);
+      } else {
+        setState(() => _ticket = updated);
+        await _loadDevice();
       }
     } catch (error) {
       if (mounted) {
@@ -784,170 +902,32 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
   }
 
   Future<void> _showMeterLocation() async {
-    final snap = _deviceSnapshot;
-    final latCtrl = TextEditingController(
-      text: snap?.latitude != null ? snap!.latitude!.toStringAsFixed(6) : '',
-    );
-    final lngCtrl = TextEditingController(
-      text: snap?.longitude != null ? snap!.longitude!.toStringAsFixed(6) : '',
-    );
-    String? dialogError;
-
-    await showDialog<void>(
+    final saved = await showDialog<({double lat, double lng})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.location_on_outlined, color: Color(0xFF1E6B52)),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Meter GPS Location',
-                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                ),
-              ),
-            ],
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Enter the exact location of the water meter. '
-                  'Use a GPS app to get precise coordinates on-site.',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
-                ),
-                const SizedBox(height: 16),
-                if (snap?.latitude != null && snap?.longitude != null) ...[
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFE8F5EF),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFBFE5D2)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('Current saved location',
-                            style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: Color(0xFF1E6B52))),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Lat: ${snap!.latitude!.toStringAsFixed(6)}\n'
-                          'Lng: ${snap.longitude!.toStringAsFixed(6)}',
-                          style: const TextStyle(
-                              fontSize: 12.5,
-                              fontFamily: 'monospace',
-                              color: Color(0xFF334155)),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                ],
-                TextField(
-                  controller: latCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                      signed: true, decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Latitude',
-                    hintText: 'e.g. 9.023456',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    prefixIcon: Icon(Icons.north, size: 18),
-                    suffixText: '°',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: lngCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(
-                      signed: true, decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Longitude',
-                    hintText: 'e.g. 38.765432',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    prefixIcon: Icon(Icons.east, size: 18),
-                    suffixText: '°',
-                  ),
-                ),
-                if (dialogError != null) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFEDED),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(dialogError!,
-                        style: const TextStyle(
-                            color: Color(0xFFDC2626), fontSize: 13)),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF1E6B52)),
-              icon: const Icon(Icons.save_outlined, size: 16),
-              label: const Text('Save Location'),
-              onPressed: () async {
-                final latVal = double.tryParse(latCtrl.text.trim());
-                final lngVal = double.tryParse(lngCtrl.text.trim());
-                if (latVal == null || latVal < -90 || latVal > 90) {
-                  setDialogState(() =>
-                      dialogError = 'Latitude must be a number between -90 and 90.');
-                  return;
-                }
-                if (lngVal == null || lngVal < -180 || lngVal > 180) {
-                  setDialogState(() =>
-                      dialogError = 'Longitude must be a number between -180 and 180.');
-                  return;
-                }
-                try {
-                  await widget.repo.updateMeterLocation(
-                      widget.ticket.id, latVal, lngVal);
-                  if (!ctx.mounted) return;
-                  Navigator.pop(ctx);
-                  if (mounted) {
-                    await _loadDevice();
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text('Location saved: ${latVal.toStringAsFixed(6)}°, ${lngVal.toStringAsFixed(6)}°'),
-                        backgroundColor: const Color(0xFF1E6B52),
-                      ),
-                    );
-                  }
-                } catch (e) {
-                  setDialogState(() =>
-                      dialogError = e.toString().replaceFirst('Exception: ', ''));
-                }
-              },
-            ),
-          ],
-        ),
+      builder: (_) => _MeterLocationDialog(
+        ticketId: _ticket.id,
+        initialLat: _deviceSnapshot?.latitude,
+        initialLng: _deviceSnapshot?.longitude,
+        repo: widget.repo,
+        locationProvider: widget.locationProvider ?? _defaultGpsLocationProvider,
       ),
     );
-    latCtrl.dispose();
-    lngCtrl.dispose();
+    if (saved == null || !mounted) return;
+    await _loadDevice();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Location saved: ${saved.lat.toStringAsFixed(6)}°, ${saved.lng.toStringAsFixed(6)}°',
+        ),
+        backgroundColor: const Color(0xFF1E6B52),
+      ),
+    );
   }
 
   Future<void> _showDevice() async {
     try {
-      final snapshot = await widget.repo.fetchDevice(widget.ticket.id);
+      final snapshot = await widget.repo.fetchDevice(_ticket.id);
       if (!mounted) return;
       await showDialog<void>(
         context: context,
@@ -1015,9 +995,11 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
 
   @override
   Widget build(BuildContext context) {
-    final ticket = widget.ticket;
+    final ticket = _ticket;
     final status = ticket.status.toLowerCase();
     final color = _statusColor(status);
+    final isAcceptedOrInProgress =
+        status == 'accepted' || status == 'in_progress';
     return Scaffold(
       appBar: AppBar(title: const Text('Ticket details')),
       body: ListView(
@@ -1122,8 +1104,8 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
               icon: const Icon(Icons.sensors_outlined),
               label: const Text('View read-only sensor dashboard')),
           const SizedBox(height: 14),
-          // ── Meter GPS location card ──────────────────────────────────────
-          if (_deviceSnapshot != null) ...[
+          // ── Meter GPS location card (only after ticket is accepted) ─────────
+          if (isAcceptedOrInProgress) ...[
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
@@ -1135,20 +1117,70 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
                         const Icon(Icons.location_on_outlined,
                             color: Color(0xFF1E6B52), size: 18),
                         const SizedBox(width: 6),
-                        const Text(
-                          'METER LOCATION',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.5,
-                            color: Color(0xFF94A3B8),
+                        const Expanded(
+                          child: Text(
+                            'METER LOCATION',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.5,
+                              color: Color(0xFF94A3B8),
+                            ),
                           ),
                         ),
+                        if (!_deviceLoading && _hasMeterLocation)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFDCFCE7),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: const Text(
+                              'Location recorded',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF15803D),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    if (_deviceSnapshot!.latitude != null &&
-                        _deviceSnapshot!.longitude != null) ...[
+                    if (_deviceLoading)
+                      const Row(
+                        children: [
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          SizedBox(width: 8),
+                          Text(
+                            'Checking meter GPS location...',
+                            style: TextStyle(
+                                fontSize: 13, color: Color(0xFF64748B)),
+                          ),
+                        ],
+                      )
+                    else if (_deviceError != null)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Could not check meter details: $_deviceError',
+                              style: const TextStyle(
+                                  fontSize: 12.5, color: Color(0xFFDC2626)),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _loadDevice,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      )
+                    else if (_hasMeterLocation) ...[
                       Text(
                         'Latitude:  ${_deviceSnapshot!.latitude!.toStringAsFixed(6)}°',
                         style: const TextStyle(
@@ -1170,25 +1202,25 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
                 ),
               ),
             ),
-          ],
-          if (status == 'accepted' || status == 'in_progress' || status == 'assigned') ...[
             const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: _loading ? null : _showMeterLocation,
-              icon: const Icon(Icons.edit_location_alt_outlined, color: Color(0xFF1E6B52)),
-              label: Text(
-                _deviceSnapshot?.latitude != null
-                    ? 'Update meter location'
-                    : 'Set meter location',
-                style: const TextStyle(color: Color(0xFF1E6B52)),
+            if (!_deviceLoading)
+              OutlinedButton.icon(
+                onPressed: _loading ? null : _showMeterLocation,
+                icon: const Icon(Icons.edit_location_alt_outlined,
+                    color: Color(0xFF1E6B52)),
+                label: Text(
+                  _hasMeterLocation
+                      ? 'Update meter location'
+                      : 'Set meter location',
+                  style: const TextStyle(color: Color(0xFF1E6B52)),
+                ),
+                style: OutlinedButton.styleFrom(
+                  side: const BorderSide(color: Color(0xFF1E6B52)),
+                ),
               ),
-              style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: Color(0xFF1E6B52)),
-              ),
-            ),
           ],
           const SizedBox(height: 4),
-          if (status == 'assigned')
+          if (status == 'assigned' || status == 'open' || status == 'pending')
             Row(
               children: [
                 Expanded(
@@ -1229,7 +1261,7 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
               label: const Text('Start work'),
             ),
             const SizedBox(height: 8),
-            if (_isMeterInstall && !_hasMeterLocation) ...[
+            if (!_deviceLoading && _isMeterInstall && !_hasMeterLocation) ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -1257,11 +1289,12 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
                 onPressed: _loading
                     ? null
                     : () async {
+                        final messenger = ScaffoldMessenger.of(context);
                         setState(() => _loading = true);
                         try {
-                          await widget.repo.activateMeter(widget.ticket.id);
+                          await widget.repo.activateMeter(_ticket.id);
                           if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                               const SnackBar(
                                   content: Text('Water meter activated for usage')),
                             );
@@ -1269,7 +1302,7 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
                           }
                         } catch (error) {
                           if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                            messenger.showSnackBar(
                                 SnackBar(content: Text('$error')));
                           }
                         } finally {
@@ -1281,7 +1314,7 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
               ),
               const SizedBox(height: 8),
             ],
-            if (_isMeterInstall && !_hasMeterLocation) ...[
+            if (!_deviceLoading && _isMeterInstall && !_hasMeterLocation) ...[
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(12),
@@ -1493,8 +1526,15 @@ class _NoteBox extends StatelessWidget {
 }
 
 class TechnicianNotifications extends StatefulWidget {
-  const TechnicianNotifications({super.key, required this.repo});
+  const TechnicianNotifications({
+    super.key,
+    required this.repo,
+    this.refreshTick = 0,
+    this.onNotificationsChanged,
+  });
   final TechnicianRepository repo;
+  final int refreshTick;
+  final VoidCallback? onNotificationsChanged;
 
   @override
   State<TechnicianNotifications> createState() =>
@@ -1510,8 +1550,20 @@ class _TechnicianNotificationsState extends State<TechnicianNotifications> {
     _future = widget.repo.fetchNotifications();
   }
 
-  void _reload() =>
-      setState(() => _future = widget.repo.fetchNotifications());
+  @override
+  void didUpdateWidget(covariant TechnicianNotifications oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.refreshTick != oldWidget.refreshTick) {
+      _future = widget.repo.fetchNotifications();
+    }
+  }
+
+  void _reload() {
+    setState(() {
+      _future = widget.repo.fetchNotifications();
+    });
+    widget.onNotificationsChanged?.call();
+  }
 
   Future<void> _markAllRead() async {
     try {
@@ -1583,8 +1635,17 @@ class _TechnicianNotificationsState extends State<TechnicianNotifications> {
                       child: ListTile(
                         onTap: () async {
                           if (!item.read) {
-                            await widget.repo.markNotificationRead(item.id);
-                            if (mounted) _reload();
+                            final messenger = ScaffoldMessenger.of(context);
+                            try {
+                              await widget.repo.markNotificationRead(item.id);
+                              if (mounted) _reload();
+                            } catch (error) {
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(content: Text('$error')),
+                                );
+                              }
+                            }
                           }
                         },
                         leading: Icon(
@@ -1688,4 +1749,271 @@ String _formatDateTime(String? value) {
   final d = parsed.toLocal();
   return '${_formatDate(value)} ${d.hour.toString().padLeft(2, '0')}:'
       '${d.minute.toString().padLeft(2, '0')}';
+}
+
+class _MeterLocationDialog extends StatefulWidget {
+  const _MeterLocationDialog({
+    required this.ticketId,
+    required this.repo,
+    required this.locationProvider,
+    this.initialLat,
+    this.initialLng,
+  });
+
+  final String ticketId;
+  final TechnicianRepository repo;
+  final GpsLocationProvider locationProvider;
+  final double? initialLat;
+  final double? initialLng;
+
+  @override
+  State<_MeterLocationDialog> createState() => _MeterLocationDialogState();
+}
+
+class _MeterLocationDialogState extends State<_MeterLocationDialog> {
+  late final TextEditingController _latCtrl;
+  late final TextEditingController _lngCtrl;
+  String? _dialogError;
+  String? _gpsInfo;
+  bool _fetchingGps = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _latCtrl = TextEditingController(
+      text: widget.initialLat != null
+          ? widget.initialLat!.toStringAsFixed(6)
+          : '',
+    );
+    _lngCtrl = TextEditingController(
+      text: widget.initialLng != null
+          ? widget.initialLng!.toStringAsFixed(6)
+          : '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _latCtrl.dispose();
+    _lngCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _useCurrentLocation() async {
+    setState(() {
+      _fetchingGps = true;
+      _dialogError = null;
+      _gpsInfo = null;
+    });
+    try {
+      final pos = await widget.locationProvider();
+      if (!mounted) return;
+      _latCtrl.text = pos.latitude.toStringAsFixed(6);
+      _lngCtrl.text = pos.longitude.toStringAsFixed(6);
+      setState(() {
+        _fetchingGps = false;
+        _gpsInfo = pos.accuracyMeters != null
+            ? 'Current location captured (±${pos.accuracyMeters!.toStringAsFixed(0)} m)'
+            : 'Current location captured';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _fetchingGps = false;
+        _dialogError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  Future<void> _save() async {
+    final latVal = double.tryParse(_latCtrl.text.trim());
+    final lngVal = double.tryParse(_lngCtrl.text.trim());
+    if (latVal == null || latVal < -90 || latVal > 90) {
+      setState(
+          () => _dialogError = 'Latitude must be a number between -90 and 90.');
+      return;
+    }
+    if (lngVal == null || lngVal < -180 || lngVal > 180) {
+      setState(() =>
+          _dialogError = 'Longitude must be a number between -180 and 180.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _dialogError = null;
+    });
+    try {
+      await widget.repo.updateMeterLocation(widget.ticketId, latVal, lngVal);
+      if (!mounted) return;
+      Navigator.pop(context, (lat: latVal, lng: lngVal));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _dialogError = e.toString().replaceFirst('Exception: ', '');
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.location_on_outlined, color: Color(0xFF1E6B52)),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Meter GPS Location',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Use your device GPS on-site or enter the exact coordinates of the water meter.',
+              style: TextStyle(fontSize: 13, color: Color(0xFF64748B)),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFFE8F5EF),
+                foregroundColor: const Color(0xFF1E6B52),
+                padding: const EdgeInsets.symmetric(vertical: 11),
+              ),
+              icon: _fetchingGps
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.my_location, size: 18),
+              label: Text(
+                _fetchingGps
+                    ? 'Getting current location...'
+                    : 'Use Current Location',
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              onPressed: (_fetchingGps || _saving) ? null : _useCurrentLocation,
+            ),
+            if (_gpsInfo != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDCFCE7),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  _gpsInfo!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF15803D),
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(height: 14),
+            if (widget.initialLat != null && widget.initialLng != null) ...[
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8F5EF),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFBFE5D2)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Current saved location',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF1E6B52))),
+                    const SizedBox(height: 4),
+                    Text(
+                      'Lat: ${widget.initialLat!.toStringAsFixed(6)}\n'
+                      'Lng: ${widget.initialLng!.toStringAsFixed(6)}',
+                      style: const TextStyle(
+                          fontSize: 12.5,
+                          fontFamily: 'monospace',
+                          color: Color(0xFF334155)),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            TextField(
+              controller: _latCtrl,
+              keyboardType: const TextInputType.numberWithOptions(
+                  signed: true, decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Latitude',
+                hintText: 'e.g. 9.023456',
+                border: OutlineInputBorder(),
+                isDense: true,
+                prefixIcon: Icon(Icons.north, size: 18),
+                suffixText: '°',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _lngCtrl,
+              keyboardType: const TextInputType.numberWithOptions(
+                  signed: true, decimal: true),
+              decoration: const InputDecoration(
+                labelText: 'Longitude',
+                hintText: 'e.g. 38.765432',
+                border: OutlineInputBorder(),
+                isDense: true,
+                prefixIcon: Icon(Icons.east, size: 18),
+                suffixText: '°',
+              ),
+            ),
+            if (_dialogError != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFEDED),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(_dialogError!,
+                    style: const TextStyle(
+                        color: Color(0xFFDC2626), fontSize: 13)),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF1E6B52)),
+          icon: _saving
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
+                )
+              : const Icon(Icons.save_outlined, size: 16),
+          label: Text(_saving ? 'Saving...' : 'Save Location'),
+          onPressed: _saving ? null : _save,
+        ),
+      ],
+    );
+  }
 }

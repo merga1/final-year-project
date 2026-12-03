@@ -12,14 +12,13 @@ class ApiConstants {
   static Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     _inMemoryBaseUrl = prefs.getString(_prefKey);
-    // If user has an outdated local IP or localhost/127.0.0.1 stored, reset to cloud default
+    // Preserve explicit local/emulator URLs chosen in settings; only migrate legacy LAN IP or empty value.
     if (_inMemoryBaseUrl == null ||
         _inMemoryBaseUrl!.isEmpty ||
-        _inMemoryBaseUrl!.contains('127.0.0.1') ||
-        _inMemoryBaseUrl!.contains('localhost') ||
         _inMemoryBaseUrl!.contains('192.168.11.137')) {
-      _inMemoryBaseUrl = defaultCloudUrl;
-      await prefs.setString(_prefKey, defaultCloudUrl);
+      const override = String.fromEnvironment('API_BASE_URL');
+      _inMemoryBaseUrl = override.isNotEmpty ? override : defaultCloudUrl;
+      await prefs.setString(_prefKey, _inMemoryBaseUrl!);
     }
   }
 

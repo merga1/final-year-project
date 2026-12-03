@@ -1,5 +1,6 @@
-import { Controller, Get, Post, Patch, Body, Param, UseGuards, Query } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Param, UseGuards, Query, Headers, Optional } from '@nestjs/common';
 import { SupportTicketsService } from './support-tickets.service';
+import { IdempotencyService } from '../common/idempotency.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
@@ -14,7 +15,15 @@ import {
 
 @Controller()
 export class SupportTicketsController {
-  constructor(private readonly service: SupportTicketsService) {}
+  constructor(
+    private readonly service: SupportTicketsService,
+    @Optional() private readonly idempotency?: IdempotencyService,
+  ) {}
+
+  private once<T>(key: string | undefined, userId: string, scope: string, work: () => Promise<T>) {
+    if (!this.idempotency || !key?.trim()) return work();
+    return this.idempotency.run(key, userId, scope, work);
+  }
 
   // ── Admin endpoints ───────────────────────────────────────────────────────────
 
@@ -49,7 +58,8 @@ export class SupportTicketsController {
   // ── Customer mobile endpoints ─────────────────────────────────────────────────
 
   @Get('api/mobile/support-tickets')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('customer')
   getMobileTickets(@CurrentUser() user: any) {
     return this.service.findByCustomer(user.sub);
   }
@@ -57,12 +67,18 @@ export class SupportTicketsController {
   @Post('api/mobile/support-tickets')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('customer')
-  createTicket(@CurrentUser() user: any, @Body() body: CreateCustomerTicketDto) {
-    return this.service.createCustomerTicket({
-      ...body,
-      customerId: user.sub,
-      customerName: user.name,
-    });
+  createTicket(
+    @CurrentUser() user: any,
+    @Body() body: CreateCustomerTicketDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    return this.once(idempotencyKey, user.sub, 'POST /api/mobile/support-tickets', () =>
+      this.service.createCustomerTicket({
+        ...body,
+        customerId: user.sub,
+        customerName: user.name,
+      }),
+    );
   }
 
   @Get('api/mobile/support-tickets/:id')
@@ -79,12 +95,10 @@ export class SupportTicketsController {
     @CurrentUser() user: any,
     @Param('id') id: string,
     @Body() body: CustomerTicketDecisionDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.service.customerDecideInstallation(
-      id,
-      user.sub,
-      body.decision,
-      body.notes,
+    return this.once(idempotencyKey, user.sub, `PATCH /api/mobile/support-tickets/${id}/decision`, () =>
+      this.service.customerDecideInstallation(id, user.sub, body.decision, body.notes),
     );
   }
 
@@ -107,7 +121,15 @@ export class SupportTicketsController {
   @Patch('api/technician/tickets/:id')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('technician')
-  updateTechnicianTicket(@CurrentUser() user: any, @Param('id') id: string, @Body() body: TechnicianTransitionDto) {
-    return this.service.transitionForTechnician(id, user.technicianId ?? user.sub, body);
+  updateTechnicianTicket(
+    @CurrentUser() user: any,
+    @Param('id') id: string,
+    @Body() body: TechnicianTransitionDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ) {
+    const technicianId = user.technicianId ?? user.sub;
+    return this.once(idempotencyKey, technicianId, `PATCH /api/technician/tickets/${id}`, () =>
+      this.service.transitionForTechnician(id, technicianId, body),
+    );
   }
 }

@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import { navItems } from './navigation';
 import { LogoutButton } from './logout-button';
 import { HeaderProfileMenu } from './header-profile-menu';
+import { HeaderNotifications } from './header-notifications';
 
 type AdminShellClientProps = {
   title?: string;
@@ -40,6 +41,36 @@ function renderNavIcon(iconName: string) {
       return (
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
           <path d="M17 1H7c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm-5 20c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm5-4H7V4h10v13z" />
+        </svg>
+      );
+    case 'distribution':
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C9.24 2 7 4.24 7 7c0 2.85 2.92 7.21 4.63 9.57.28.38.84.38 1.12 0C14.46 14.21 17 9.85 17 7c0-2.76-2.24-5-5-5zm0 7.5c-1.38 0-2.5-1.12-2.5-2.5S10.62 4.5 12 4.5s2.5 1.12 2.5 2.5S13.38 9.5 12 9.5zM4 20c0-2.21 3.58-4 8-4s8 1.79 8 4v1H4v-1z" />
+        </svg>
+      );
+    case 'nrw':
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z" />
+        </svg>
+      );
+    case 'inventory':
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M20 2H4c-1 0-2 .9-2 2v3.01c0 .72.43 1.34 1 1.69V20c0 1.1 1.1 2 2 2h14c.9 0 2-.9 2-2V8.7c.57-.35 1-.97 1-1.69V4c0-1.1-1-2-2-2zm-5 12H9v-2h6v2zm5-7H4V4h16v3z" />
+        </svg>
+      );
+    case 'reports':
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z" />
+        </svg>
+      );
+    case 'gis':
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M20.5 3l-.16.03L15 5.1 9 3 3.36 4.9c-.21.07-.36.25-.36.48V20.5c0 .28.22.5.5.5l.16-.03L9 18.9l6 2.1 5.64-1.9c.21-.07.36-.25.36-.48V3.5c0-.28-.22-.5-.5-.5zM15 19l-6-2.11V5l6 2.11V19z" />
         </svg>
       );
     case 'usage':
@@ -226,7 +257,8 @@ export function AdminShellClient({
             <h1 className="dashboard-title">{title ?? 'SWMS ADMIN'}</h1>
           </div>
 
-          <div className="top-nav-right">
+          <div className="top-nav-right" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <HeaderNotifications />
             <HeaderProfileMenu userName={userName} userEmail={userEmail} initial={initial} />
           </div>
         </header>

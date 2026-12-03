@@ -1,10 +1,10 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import { adminProxyFetch } from '../../lib/client-api';
 
 export default function ProfileClient({
   user,
-  token,
 }: {
   user: any;
   token?: string;
@@ -41,16 +41,8 @@ export default function ProfileClient({
     setLoading(true);
 
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app')
-        .replace(String.fromCharCode(0xFEFF), '')
-        .trim();
-
-      const res = await fetch(`${API}/auth/change-password`, {
+      const res = await adminProxyFetch('/auth/change-password', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token || getCookie('sw_token')}`,
-        },
         body: JSON.stringify({ oldPassword, newPassword }),
       });
 
@@ -70,12 +62,6 @@ export default function ProfileClient({
     } finally {
       setLoading(false);
     }
-  }
-
-  function getCookie(name: string): string {
-    if (typeof document === 'undefined') return '';
-    const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-    return match ? match[2] : '';
   }
 
   return (

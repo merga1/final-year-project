@@ -9,5 +9,7 @@ export class UpdateCustomerDto {
   @IsOptional() @IsString() address?: string;
   @IsOptional() @IsString() meterId?: string;
   @IsOptional() @IsString() zone?: string;
+  @IsOptional() @IsString() category?: string;
+  @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsIn(['active', 'suspended', 'pending']) accountStatus?: 'active' | 'suspended' | 'pending';
 }

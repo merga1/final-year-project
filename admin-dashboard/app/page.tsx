@@ -1,6 +1,6 @@
 import { redirect } from 'next/navigation';
 import { OverviewContent } from '../components/overview-content';
-import { getOverview, getAlerts, getSupportTickets, getBilling, getDevices } from '../lib/admin-api';
+import { getOverview, getAlerts, getSupportTickets, getBilling, getDevices, getExecutiveKpis } from '../lib/admin-api';
 import { getServerToken } from '../lib/auth';
 
 export const dynamic = 'force-dynamic';
@@ -10,7 +10,7 @@ export default async function HomePage() {
   if (!token) redirect('/login');
 
   try {
-    const [overview, alerts, tickets, billing, devices] = await Promise.all([
+    const [overview, alerts, tickets, billing, devices, executiveKpis] = await Promise.all([
       getOverview(token).catch(err => {
         if (err.message === 'UNAUTHORIZED' || err.message?.includes('401')) throw err;
         return {
@@ -36,6 +36,7 @@ export default async function HomePage() {
         if (err.message === 'UNAUTHORIZED' || err.message?.includes('401')) throw err;
         return [];
       }),
+      getExecutiveKpis(token).catch(() => null),
     ]);
 
     return (
@@ -45,6 +46,7 @@ export default async function HomePage() {
         tickets={tickets}
         billing={billing}
         devices={devices}
+        executiveKpis={executiveKpis}
       />
     );
   } catch (e: any) {

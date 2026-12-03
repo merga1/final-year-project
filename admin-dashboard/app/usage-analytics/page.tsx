@@ -30,7 +30,6 @@ export default async function UsageAnalyticsPage() {
           qualityTrend={qualityTrend}
           devices={devices}
           recentReadings={readings}
-          token={token}
         />
       </AdminShell>
     );
@@ -48,7 +47,6 @@ export default async function UsageAnalyticsPage() {
           qualityTrend={[]}
           devices={[]}
           recentReadings={[]}
-          token={token}
         />
       </AdminShell>
     );

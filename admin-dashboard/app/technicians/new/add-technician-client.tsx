@@ -3,8 +3,9 @@
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { adminProxyFetch } from '../../../lib/client-api';
 
-export default function AddTechnicianPage({ token }: { token?: string }) {
+export default function AddTechnicianPage(_props: { token?: string }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -30,13 +31,8 @@ export default function AddTechnicianPage({ token }: { token?: string }) {
     };
 
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const res = await fetch(`${API}/api/admin/technicians`, {
+      const res = await adminProxyFetch('/api/admin/technicians', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token || getCookie('sw_token')}`,
-        },
         body: JSON.stringify(body),
       });
 
@@ -56,12 +52,6 @@ export default function AddTechnicianPage({ token }: { token?: string }) {
     } finally {
       setLoading(false);
     }
-  }
-
-  function getCookie(name: string): string {
-    if (typeof document === 'undefined') return '';
-    const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-    return match ? match[2] : '';
   }
 
   return (

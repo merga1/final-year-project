@@ -1,10 +1,12 @@
 import {
-  Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
+  Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn, Index,
 } from 'typeorm';
+import { getTimestampColumnType } from '../config/env';
 
 export type TechnicianStatus = 'on_duty' | 'off_duty' | 'on_leave';
 
 @Entity('technicians')
+@Index('IDX_technicians_status_account', ['status', 'accountStatus'])
 export class Technician {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -21,7 +23,7 @@ export class Technician {
   @Column({ unique: true })
   email: string;
 
-  @Column({ nullable: true })
+  @Column({ nullable: true, select: false })
   passwordHash: string;
 
   @Column({ default: 'active' })
@@ -59,6 +61,12 @@ export class Technician {
    *  change-password dialog on first login. */
   @Column({ default: true })
   mustChangePassword: boolean;
+
+  @Column({ default: 0 })
+  failedLoginAttempts: number;
+
+  @Column({ type: getTimestampColumnType(), nullable: true })
+  lockedUntil: Date | null;
 
   @CreateDateColumn()
   createdAt: Date;

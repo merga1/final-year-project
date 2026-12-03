@@ -59,7 +59,6 @@ export default async function SupportTicketsPage({
           tickets={enriched}
           technicians={technicians}
           customers={customers}
-          token={token}
           initialTechId={resolvedParams.techId}
           initialCustomerId={resolvedParams.customerId}
         />
@@ -73,7 +72,6 @@ export default async function SupportTicketsPage({
           tickets={[]}
           technicians={[]}
           customers={[]}
-          token={token}
         />
       </AdminShell>
     );

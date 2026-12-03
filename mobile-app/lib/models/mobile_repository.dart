@@ -1,4 +1,5 @@
 import '../core/api_client.dart';
+import '../core/offline_store.dart';
 import 'mobile_home_data.dart';
 
 class Bill {
@@ -11,6 +12,7 @@ class Bill {
     required this.status,
     required this.dueDate,
     this.rate = 5.0,
+    this.isEstimated = false,
   });
 
   final String id;
@@ -21,16 +23,18 @@ class Bill {
   final String status;
   final String dueDate;
   final double rate;
+  final bool isEstimated;
 
   factory Bill.fromJson(Map<String, dynamic> j) => Bill(
         id: j['id'] as String,
         periodStart: j['periodStart'] as String? ?? '2025-05-01',
         periodEnd: j['periodEnd'] as String? ?? '2025-05-30',
-        usageLiters: (j['usageLiters'] as num?)?.toDouble() ?? 1002.0,
-        amountEtb: (j['amountEtb'] as num?)?.toDouble() ?? 5010.0,
+        usageLiters: (j['usageLiters'] as num?)?.toDouble() ?? 0.0,
+        amountEtb: (j['amountEtb'] as num?)?.toDouble() ?? 0.0,
         status: j['status'] as String? ?? 'pending',
-        dueDate: j['dueDate'] as String? ?? '30/05/2025',
+        dueDate: j['dueDate'] as String? ?? '',
         rate: (j['rate'] as num?)?.toDouble() ?? 5.0,
+        isEstimated: j['isEstimated'] == true,
       );
 }
 
@@ -141,9 +145,67 @@ class MobileRepository {
   MobileRepository(this._client);
   final ApiClient _client;
 
+  DateTime? lastSyncedAt;
+  bool showingCachedData = false;
+  int pendingMutations = 0;
+
+  Future<T> _cached<T>(
+    String key,
+    Future<dynamic> Function() load,
+    T Function(dynamic payload) parse,
+  ) async {
+    try {
+      final payload = await load();
+      final store = await OfflineStore.instance();
+      await store.save(key, payload);
+      lastSyncedAt = DateTime.now();
+      showingCachedData = false;
+      return parse(payload);
+    } catch (error) {
+      if (!isOfflineError(error)) rethrow;
+      final cached = await (await OfflineStore.instance()).read(key);
+      if (cached == null) rethrow;
+      lastSyncedAt = cached.savedAt;
+      showingCachedData = true;
+      return parse(cached.payload);
+    }
+  }
+
+  Future<int> flushQueue() async {
+    final queue = await MutationQueue.instance();
+    final pending = await queue.all();
+    final remaining = <QueuedMutation>[];
+    for (final item in pending) {
+      try {
+        if (item.method == 'PATCH') {
+          await _client.patch(item.path, item.body, idempotencyKey: item.id);
+        } else {
+          await _client.post(item.path, item.body, idempotencyKey: item.id);
+        }
+      } catch (error) {
+        if (isOfflineError(error)) {
+          remaining.add(item.copyWith(attempts: item.attempts + 1));
+          remaining.addAll(pending.skip(pending.indexOf(item) + 1));
+          break;
+        }
+        // Drop poison messages after repeated non-network failures.
+        if (item.attempts < 3) {
+          remaining.add(item.copyWith(attempts: item.attempts + 1));
+        }
+      }
+    }
+    await queue.replace(remaining);
+    pendingMutations = remaining.length;
+    return remaining.length;
+  }
+
   Future<MobileHomeData> fetchHome() async {
-    final json = await _client.get('/api/mobile/home');
-    return MobileHomeData.fromJson(Map<String, dynamic>.from(json as Map));
+    await flushQueue();
+    return _cached(
+      'mobile-home',
+      () => _client.get('/api/mobile/home'),
+      (payload) => MobileHomeData.fromJson(Map<String, dynamic>.from(payload as Map)),
+    );
   }
 
   Future<Map<String, dynamic>> toggleValve([String? nextState]) async {
@@ -153,11 +215,13 @@ class MobileRepository {
   }
 
   Future<List<DailyUsage>> fetchDailyUsage() async {
-    final list =
-        await _client.get('/api/mobile/readings/daily') as List<dynamic>;
-    return list
-        .map((e) => DailyUsage.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
+    return _cached(
+      'daily-usage',
+      () => _client.get('/api/mobile/readings/daily'),
+      (payload) => (payload as List<dynamic>)
+          .map((e) => DailyUsage.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+    );
   }
 
   Future<void> requestPayment({
@@ -175,16 +239,23 @@ class MobileRepository {
   }
 
   Future<List<Bill>> fetchBills() async {
-    final list = await _client.get('/api/mobile/bills') as List<dynamic>;
-    return list.map((e) => Bill.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+    return _cached(
+      'bills',
+      () => _client.get('/api/mobile/bills'),
+      (payload) => (payload as List<dynamic>)
+          .map((e) => Bill.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+    );
   }
 
   Future<List<SupportTicket>> fetchTickets() async {
-    final list =
-        await _client.get('/api/mobile/support-tickets') as List<dynamic>;
-    return list
-        .map((e) => SupportTicket.fromJson(Map<String, dynamic>.from(e as Map)))
-        .toList();
+    return _cached(
+      'tickets',
+      () => _client.get('/api/mobile/support-tickets'),
+      (payload) => (payload as List<dynamic>)
+          .map((e) => SupportTicket.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList(),
+    );
   }
 
   Future<SupportTicket> createTicket(
@@ -193,16 +264,35 @@ class MobileRepository {
     String type = 'Sensor Issue',
     String description = '',
     String? customerAddress,
+    String? idempotencyKey,
   }) async {
-    final json = await _client.post('/api/mobile/support-tickets', {
+    final key = idempotencyKey ?? newIdempotencyKey();
+    final body = <String, dynamic>{
       'issue': issue,
       'priority': priority,
       'type': type,
       'description': description.isNotEmpty ? description : issue,
       if (customerAddress != null && customerAddress.trim().isNotEmpty)
         'customerAddress': customerAddress.trim(),
-    });
-    return SupportTicket.fromJson(Map<String, dynamic>.from(json as Map));
+    };
+    try {
+      final json = await _client.post(
+        '/api/mobile/support-tickets',
+        body,
+        idempotencyKey: key,
+      );
+      return SupportTicket.fromJson(Map<String, dynamic>.from(json as Map));
+    } catch (error) {
+      if (!isOfflineError(error)) rethrow;
+      await (await MutationQueue.instance()).enqueue(QueuedMutation(
+        id: key,
+        method: 'POST',
+        path: '/api/mobile/support-tickets',
+        body: body,
+      ));
+      pendingMutations += 1;
+      throw Exception('Saved offline. The ticket will be sent when you are back online.');
+    }
   }
 
   Future<SupportTicket> decideInstallation(
@@ -228,10 +318,26 @@ extension MobileRepositorySrsFeatures on MobileRepository {
     return SupportTicket.fromJson(Map<String, dynamic>.from(json as Map));
   }
 
+  Future<({List<AppNotification> items, int unread})>
+      fetchNotificationResult() async {
+    final json = Map<String, dynamic>.from(await _cached(
+      'notifications',
+      () => _client.get('/api/notifications'),
+      (payload) => payload,
+    ) as Map);
+    final rawItems = (json['items'] as List<dynamic>? ?? []);
+    final items = rawItems
+        .map((item) =>
+            AppNotification.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
+    final unread = (json['unread'] as num?)?.toInt() ??
+        items.where((item) => !item.read).length;
+    return (items: items, unread: unread);
+  }
+
   Future<List<AppNotification>> fetchNotifications() async {
-    final json = Map<String, dynamic>.from(await _client.get('/api/notifications') as Map);
-    final items = (json['items'] as List<dynamic>? ?? []);
-    return items.map((item) => AppNotification.fromJson(Map<String, dynamic>.from(item as Map))).toList();
+    final res = await fetchNotificationResult();
+    return res.items;
   }
 
   Future<void> markNotificationRead(String id) async {

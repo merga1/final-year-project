@@ -31,14 +31,14 @@ export default async function TechniciansPage() {
 
     return (
       <AdminShell currentPath="/technicians" title="Technicians">
-        <TechniciansClient technicians={enriched} token={token} />
+        <TechniciansClient technicians={enriched} />
       </AdminShell>
     );
   } catch (e: any) {
     if (e.message === 'UNAUTHORIZED' || e.message?.includes('401')) redirect('/login');
     return (
       <AdminShell currentPath="/technicians" title="Technicians">
-        <TechniciansClient technicians={[]} token={token} />
+        <TechniciansClient technicians={[]} />
       </AdminShell>
     );
   }

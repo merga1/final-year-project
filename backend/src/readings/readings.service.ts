@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { MoreThanOrEqual, Repository } from 'typeorm';
+import { Between, LessThanOrEqual, MoreThanOrEqual, Repository } from 'typeorm';
 import { DeviceReading } from './device-reading.entity';
 import { Device } from '../devices/device.entity';
 
@@ -23,6 +23,10 @@ export class ReadingsService {
     return this.repo.save(this.repo.create(data));
   }
 
+  async markAnomalyFlags(id: string, isSuspicious: boolean, anomalyFlags: string[]) {
+    await this.repo.update(id, { isSuspicious, anomalyFlags });
+  }
+
   findByMeterId(meterId?: string, limit = 50) {
     return this.repo.find({
       where: meterId ? { meterId } : {},
@@ -33,6 +37,20 @@ export class ReadingsService {
 
   findLatestByMeterId(meterId: string) {
     return this.repo.findOne({ where: { meterId }, order: { timestamp: 'DESC' } });
+  }
+
+  findBetweenForMeter(meterId: string, from: Date, to: Date) {
+    return this.repo.find({
+      where: { meterId, timestamp: Between(from, to) },
+      order: { timestamp: 'ASC' },
+    });
+  }
+
+  findLatestBefore(meterId: string, before: Date) {
+    return this.repo.findOne({
+      where: { meterId, timestamp: LessThanOrEqual(before) },
+      order: { timestamp: 'DESC' },
+    });
   }
 
   private since(date: Date, meterId?: string) {
@@ -111,17 +129,62 @@ export class ReadingsService {
       .sort((a, b) => b.totalLiters - a.totalLiters);
   }
 
-  /** Last 7 days: turbidity and flow-rate trend per day. */
+  /** Last 7 days: turbidity, pH, conductivity, chlorine, temperature, and flow-rate trend per day. */
   async getQualityTrend() {
     const rows = await this.since(daysAgo(7));
-    const days = new Map<string, { t: number; maxT: number; f: number; n: number }>();
+    const days = new Map<
+      string,
+      {
+        t: number;
+        maxT: number;
+        f: number;
+        n: number;
+        phSum: number;
+        phN: number;
+        condSum: number;
+        condN: number;
+        clSum: number;
+        clN: number;
+        tempSum: number;
+        tempN: number;
+      }
+    >();
     for (const r of rows) {
       const key = dayKey(r.timestamp);
-      const d = days.get(key) ?? { t: 0, maxT: 0, f: 0, n: 0 };
+      const d = days.get(key) ?? {
+        t: 0,
+        maxT: 0,
+        f: 0,
+        n: 0,
+        phSum: 0,
+        phN: 0,
+        condSum: 0,
+        condN: 0,
+        clSum: 0,
+        clN: 0,
+        tempSum: 0,
+        tempN: 0,
+      };
       d.t += r.turbidityNtu;
       d.f += r.flowRateLpm;
       d.maxT = Math.max(d.maxT, r.turbidityNtu);
       d.n += 1;
+      if (r.ph != null) {
+        d.phSum += r.ph;
+        d.phN += 1;
+      }
+      if (r.conductivityUsCm != null) {
+        d.condSum += r.conductivityUsCm;
+        d.condN += 1;
+      }
+      if (r.residualChlorineMgL != null) {
+        d.clSum += r.residualChlorineMgL;
+        d.clN += 1;
+      }
+      if (r.temperatureC != null) {
+        d.tempSum += r.temperatureC;
+        d.tempN += 1;
+      }
       days.set(key, d);
     }
     return [...days.entries()]
@@ -131,6 +194,10 @@ export class ReadingsService {
         avgTurbidity: round(d.t / d.n, 2),
         maxTurbidity: round(d.maxT, 2),
         avgFlowRate: round(d.f / d.n, 1),
+        avgPh: d.phN > 0 ? round(d.phSum / d.phN, 2) : null,
+        avgConductivityUsCm: d.condN > 0 ? round(d.condSum / d.condN, 1) : null,
+        avgResidualChlorineMgL: d.clN > 0 ? round(d.clSum / d.clN, 2) : null,
+        avgTemperatureC: d.tempN > 0 ? round(d.tempSum / d.tempN, 1) : null,
       }));
   }
 }

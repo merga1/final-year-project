@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Pagination } from '../../components/pagination';
+import { adminProxyFetch } from '../../lib/client-api';
 
 function toTitleCase(str: string) {
   if (!str) return '';
@@ -41,18 +42,11 @@ function DutyBadge({ status }: { status: string }) {
   );
 }
 
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
-
 export function TechniciansClient({
   technicians,
-  token,
 }: {
   technicians: any[];
-  token: string;
+  token?: string;
 }) {
   const router = useRouter();
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -117,11 +111,8 @@ export function TechniciansClient({
     setTogglingId(tech.id);
     setError('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/technicians/${tech.id}`, {
+      const res = await adminProxyFetch(`/api/admin/technicians/${tech.id}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: newStatus }),
       });
       if (!res.ok) throw new Error('Failed');
@@ -149,11 +140,8 @@ export function TechniciansClient({
     setSavingPassword(true);
     setPasswordError('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/technicians/${passwordTech.id}`, {
+      const res = await adminProxyFetch(`/api/admin/technicians/${passwordTech.id}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ password: newPassword.trim() }),
       });
       if (!res.ok) {

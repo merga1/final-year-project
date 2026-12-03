@@ -105,16 +105,13 @@ export const updateCustomer = (token: string, id: string, data: any) =>
   });
 
 export const suspendCustomer = (token: string, id: string) =>
-  apiFetch<any>(`/api/admin/customers/${id}/suspend`, token, { method: 'PATCH' });
+  updateCustomer(token, id, { accountStatus: 'suspended' });
 
 export const activateCustomer = (token: string, id: string) =>
-  apiFetch<any>(`/api/admin/customers/${id}/activate`, token, { method: 'PATCH' });
+  updateCustomer(token, id, { accountStatus: 'active' });
 
 export const linkDeviceToCustomer = (token: string, customerId: string, meterId: string) =>
-  apiFetch<any>(`/api/admin/customers/${customerId}/link-device`, token, {
-    method: 'PATCH',
-    body: JSON.stringify({ meterId }),
-  });
+  updateCustomer(token, customerId, { meterId });
 
 // ── Extended Device API ────────────────────────────────────────────────────────
 export const getDevice = (token: string, id: string) =>
@@ -180,3 +177,70 @@ export const updateTechnician = (token: string, id: string, data: any) =>
 // ── Audit Logs API (NFR-A07) ───────────────────────────────────────────────────
 export const getAuditLogs = (token: string, limit = 100) =>
   apiFetch<any[]>(`/api/admin/audit-logs?limit=${limit}`, token).catch(() => []);
+
+// ── GIS Overview API (Phase 2.1) ───────────────────────────────────────────────
+export const getGisOverview = (
+  token: string,
+  params?: { zone?: string; connectivity?: string; onlyAlerts?: boolean },
+) => {
+  const qs = new URLSearchParams();
+  if (params?.zone && params.zone !== 'all') qs.set('zone', params.zone);
+  if (params?.connectivity && params.connectivity !== 'ALL') qs.set('connectivity', params.connectivity);
+  if (params?.onlyAlerts) qs.set('onlyAlerts', 'true');
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<any>(`/api/admin/gis/overview${suffix}`, token);
+};
+
+// ── Water Distribution API (Phase 3.1) ─────────────────────────────────────────
+export const getDistributionOverview = (token: string) =>
+  apiFetch<any>('/api/admin/distribution/overview', token).catch(() => null);
+
+export const getWaterSources = (token: string) =>
+  apiFetch<any[]>('/api/admin/distribution/sources', token).catch(() => []);
+
+export const getReservoirs = (token: string) =>
+  apiFetch<any[]>('/api/admin/distribution/reservoirs', token).catch(() => []);
+
+export const getPumps = (token: string) =>
+  apiFetch<any[]>('/api/admin/distribution/pumps', token).catch(() => []);
+
+export const getPipelines = (token: string) =>
+  apiFetch<any[]>('/api/admin/distribution/pipelines', token).catch(() => []);
+
+export const getLeakReports = (token: string, status?: string) => {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  return apiFetch<any[]>(`/api/admin/distribution/leaks${qs}`, token).catch(() => []);
+};
+
+// ── NRW Analytics API (Phase 3.2) ──────────────────────────────────────────────
+export const getNrwReports = (token: string, params?: { periodType?: string; periodKey?: string }) => {
+  const qs = new URLSearchParams();
+  if (params?.periodType) qs.set('periodType', params.periodType);
+  if (params?.periodKey) qs.set('periodKey', params.periodKey);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<any[]>(`/api/admin/nrw/reports${suffix}`, token).catch(() => []);
+};
+
+export const getNrwTrends = (token: string, periodType: 'monthly' | 'yearly' = 'monthly') =>
+  apiFetch<any>(`/api/admin/nrw/trends?periodType=${periodType}&limit=18`, token).catch(() => ({
+    points: [],
+  }));
+
+export const getNrwHotspots = (token: string, periodKey?: string) => {
+  const qs = periodKey ? `?periodKey=${encodeURIComponent(periodKey)}` : '';
+  return apiFetch<any>(`/api/admin/nrw/hotspots${qs}`, token).catch(() => ({ hotspots: [] }));
+};
+
+// ── Inventory API (Phase 3.3) ──────────────────────────────────────────────────
+export const getInventoryOverview = (token: string) =>
+  apiFetch<any>('/api/admin/inventory/overview', token).catch(() => null);
+
+export const getInventoryItems = (token: string) =>
+  apiFetch<any[]>('/api/admin/inventory/items', token).catch(() => []);
+
+export const getInventoryTransactions = (token: string) =>
+  apiFetch<any[]>('/api/admin/inventory/transactions', token).catch(() => []);
+
+// ── Executive Reports API (Phase 3.4) ──────────────────────────────────────────
+export const getExecutiveKpis = (token: string) =>
+  apiFetch<any>('/api/admin/reports/executive-kpis', token).catch(() => null);

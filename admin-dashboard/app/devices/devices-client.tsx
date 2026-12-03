@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Pagination } from '../../components/pagination';
+import { adminProxyFetch } from '../../lib/client-api';
 
 function ConnectivityBadge({ status }: { status: string }) {
   const s = (status ?? '').toLowerCase();
@@ -90,18 +91,11 @@ function formatLastSeen(dateStr?: string | null) {
   }
 }
 
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
-
 export function DevicesClient({
   devices,
-  token,
 }: {
   devices: any[];
-  token: string;
+  token?: string;
 }) {
   const router = useRouter();
   const [actionId, setActionId] = useState<string | null>(null);
@@ -169,11 +163,8 @@ export function DevicesClient({
     setError('');
     setSuccess('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/devices/${id}/${action}`, {
+      const res = await adminProxyFetch(`/api/admin/devices/${id}/${action}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
       });
       if (!res.ok) throw new Error('Action failed');
       setSuccess(`Device ${action}d successfully.`);

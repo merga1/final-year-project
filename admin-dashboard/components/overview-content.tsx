@@ -40,12 +40,14 @@ export function OverviewContent({
   tickets = [],
   billing = [],
   devices = [],
+  executiveKpis = null,
 }: {
   overview: OverviewResponse;
   alerts?: any[];
   tickets?: any[];
   billing?: any[];
   devices?: any[];
+  executiveKpis?: any;
 }) {
   const stats = overview?.stats ?? {
     totalCustomers: 0,
@@ -98,7 +100,10 @@ export function OverviewContent({
             </p>
           </div>
           <div style={{ display: 'flex', gap: 10 }}>
-            <Link href="/support-tickets" className="btn-primary-blue">
+            <Link href="/reports" className="btn-primary-blue">
+              Executive Reports
+            </Link>
+            <Link href="/support-tickets" className="btn-outline-gray">
               Manage Tickets
             </Link>
             <Link href="/devices/new" className="btn-outline-gray">
@@ -106,6 +111,37 @@ export function OverviewContent({
             </Link>
           </div>
         </div>
+
+        {executiveKpis && (
+          <div className="stats-strip" style={{ marginBottom: 14 }}>
+            <div className="stat-chip stat-chip-green">
+              <span className="stat-chip-val">
+                ETB {Number(executiveKpis.revenueCollectedEtb || 0).toLocaleString()}
+              </span>
+              <span className="stat-chip-label">
+                Collected ({executiveKpis.collectionRatePct ?? 0}% of billed)
+              </span>
+            </div>
+            <div className="stat-chip stat-chip-amber">
+              <span className="stat-chip-val">
+                {executiveKpis.activeNrwPercentage != null ? `${executiveKpis.activeNrwPercentage}%` : '—'}
+              </span>
+              <span className="stat-chip-label">Active NRW</span>
+            </div>
+            <div className="stat-chip stat-chip-red">
+              <span className="stat-chip-val">{executiveKpis.activeLeakAlerts ?? 0}</span>
+              <span className="stat-chip-label">Active Leak Alerts</span>
+            </div>
+            <div className="stat-chip stat-chip-blue">
+              <span className="stat-chip-val">{executiveKpis.meterOnlinePct ?? 0}%</span>
+              <span className="stat-chip-label">Meters Online</span>
+            </div>
+            <div className="stat-chip stat-chip-teal">
+              <span className="stat-chip-val">{executiveKpis.ticketSlaPct ?? 0}%</span>
+              <span className="stat-chip-label">Ticket Resolution</span>
+            </div>
+          </div>
+        )}
 
         {/* 5 SRS Summary Metric Cards (AD-45) - Standardized Uniform Stat-Chips */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>

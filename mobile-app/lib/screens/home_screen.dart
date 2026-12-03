@@ -37,6 +37,29 @@ class _HomeScreenState extends State<HomeScreen> {
     _future = widget.repo.fetchHome();
   }
 
+  Widget _cachedBanner() {
+    final when = widget.repo.lastSyncedAt;
+    final pending = widget.repo.pendingMutations;
+    final stamp = when == null
+        ? 'saved earlier'
+        : '${when.hour.toString().padLeft(2, '0')}:${when.minute.toString().padLeft(2, '0')}';
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF7ED),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFDBA74)),
+      ),
+      child: Text(
+        pending > 0
+            ? 'Offline copy from $stamp. $pending change${pending == 1 ? '' : 's'} waiting to sync.'
+            : 'Showing saved data from $stamp. Pull to refresh when you are online.',
+        style: const TextStyle(fontSize: 12.5, color: Color(0xFF9A3412), height: 1.35),
+      ),
+    );
+  }
+
   Future<void> _refresh() async {
     setState(() {
       _future = widget.repo.fetchHome();
@@ -68,27 +91,36 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() => _togglingValve = true);
 
-    // Optimistic UI update
-    setState(() => _valveOverride = nextOpen);
-
     try {
-      await widget.repo.toggleValve(nextState);
+      final res = await widget.repo.toggleValve(nextState);
+      final isPending = res['pending'] == true;
+      if (!isPending && mounted) {
+        setState(() => _valveOverride = nextOpen);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Valve remotely ${nextOpen ? 'OPENED' : 'CLOSED'}'),
-            duration: const Duration(seconds: 2),
-            backgroundColor: nextOpen ? const Color(0xFF10B981) : const Color(0xFFEF4444),
+            content: Text(
+              isPending
+                  ? 'Command queued to $nextState valve — awaiting meter acknowledgement.'
+                  : 'Valve remotely ${nextOpen ? 'OPENED' : 'CLOSED'}',
+            ),
+            duration: const Duration(seconds: 3),
+            backgroundColor: isPending
+                ? const Color(0xFF0284C7)
+                : (nextOpen ? const Color(0xFF10B981) : const Color(0xFFEF4444)),
           ),
         );
       }
+      if (!isPending) {
+        await _refresh();
+      }
     } catch (e) {
-      // Revert optimistic update on failure
       if (mounted) {
         setState(() => _valveOverride = currentOpen);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Failed to toggle valve: $e'),
+            content: Text('Failed to send valve command: $e'),
             backgroundColor: Colors.red,
           ),
         );
@@ -210,6 +242,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
+                if (widget.repo.showingCachedData) _cachedBanner(),
                 const SizedBox(height: 24),
                 const Icon(Icons.water_drop_outlined,
                     size: 56, color: Color(0xFF0284C7)),
@@ -285,6 +318,7 @@ class _HomeScreenState extends State<HomeScreen> {
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
             children: [
+              if (widget.repo.showingCachedData) _cachedBanner(),
               // Greeting and live status
               Text(
                 'Hello, ${home.customerName.split(' ').first}',
@@ -482,6 +516,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 status: home.waterQualityStatus,
                 advice: home.waterQualityAdvice,
                 turbidity: home.turbidityNtu,
+                ph: home.ph,
+                conductivityUsCm: home.conductivityUsCm,
+                residualChlorineMgL: home.residualChlorineMgL,
+                temperatureC: home.temperatureC,
               ),
               const SizedBox(height: 12),
               Row(
@@ -707,27 +745,37 @@ class _QualityCard extends StatelessWidget {
     required this.status,
     required this.advice,
     required this.turbidity,
+    this.ph,
+    this.conductivityUsCm,
+    this.residualChlorineMgL,
+    this.temperatureC,
   });
 
   final String status;
   final String advice;
   final double turbidity;
+  final double? ph;
+  final double? conductivityUsCm;
+  final double? residualChlorineMgL;
+  final double? temperatureC;
 
   @override
   Widget build(BuildContext context) {
     final normalized = status.toLowerCase();
-    final isSafe = normalized == 'safe';
+    final isNormal = normalized == 'safe' ||
+        normalized == 'within monitored limits' ||
+        normalized.startsWith('normal');
     final isUnknown = normalized == 'unknown';
     final color = isUnknown
         ? const Color(0xFF64748B)
-        : isSafe
+        : isNormal
             ? const Color(0xFF15803D)
             : normalized == 'warning'
                 ? const Color(0xFFD97706)
                 : const Color(0xFFDC2626);
     final background = isUnknown
         ? const Color(0xFFF1F5F9)
-        : isSafe
+        : isNormal
             ? const Color(0xFFDCFCE7)
             : normalized == 'warning'
                 ? const Color(0xFFFEF3C7)
@@ -781,11 +829,48 @@ class _QualityCard extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(
                   advice.isEmpty
-                      ? 'Water quality is measured from the latest turbidity reading.'
+                      ? 'Water quality is measured from available sensor readings.'
                       : advice,
                   style: const TextStyle(
                       fontSize: 12, height: 1.35, color: Color(0xFF334155)),
                 ),
+                if (ph != null ||
+                    conductivityUsCm != null ||
+                    residualChlorineMgL != null ||
+                    temperatureC != null) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      if (ph != null)
+                        Text('pH ${ph!.toStringAsFixed(2)}',
+                            style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: color)),
+                      if (conductivityUsCm != null)
+                        Text('${conductivityUsCm!.round()} uS/cm',
+                            style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: color)),
+                      if (residualChlorineMgL != null)
+                        Text(
+                            'Cl2 ${residualChlorineMgL!.toStringAsFixed(2)} mg/L',
+                            style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: color)),
+                      if (temperatureC != null)
+                        Text('${temperatureC!.toStringAsFixed(1)} C',
+                            style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: color)),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),

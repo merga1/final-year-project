@@ -11,7 +11,6 @@ export function LogoutButton() {
     } catch {
       // Fallback
     }
-    document.cookie = 'sw_token=; path=/; max-age=0';
     document.cookie = 'sw_user=; path=/; max-age=0';
     router.push('/login');
     router.refresh();

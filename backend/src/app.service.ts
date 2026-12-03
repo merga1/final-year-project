@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { CustomersService } from './customers/customers.service';
 import { DevicesService } from './devices/devices.service';
 import { BillingService } from './billing/billing.service';
@@ -7,6 +7,8 @@ import { SupportTicketsService } from './support-tickets/support-tickets.service
 import { PaymentsService } from './payments/payments.service';
 import { ReadingsService } from './readings/readings.service';
 import { TechniciansService } from './technicians/technicians.service';
+import { WaterQualityService } from './devices/water-quality.service';
+import { AuditService } from './audit/audit.service';
 
 /** 420 -> 'ETB 420', 12500 -> 'ETB 12.5K' */
 const formatEtb = (n: number) => (n >= 1000 ? `ETB ${(n / 1000).toFixed(1)}K` : `ETB ${Math.round(n)}`);
@@ -22,6 +24,8 @@ export class AppService {
     private readonly payments: PaymentsService,
     private readonly readings: ReadingsService,
     private readonly technicians: TechniciansService,
+    @Optional() private readonly waterQuality?: WaterQualityService,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
   getHealth() {
@@ -129,28 +133,66 @@ export class AppService {
     const unpaidBills = myBills.filter(b => b.status === 'pending' || b.status === 'overdue');
     const pendingBill = unpaidBills[0];
     const outstandingTotal = unpaidBills.reduce((sum, bill) => sum + bill.amountEtb, 0);
-    const waterQuality =
-      latestReading
-        ? latestReading.turbidityNtu <= 5
-          ? 'Safe'
-          : latestReading.turbidityNtu <= 15
-            ? 'Warning'
-            : 'Contaminated'
-        : 'Unknown';
-    const waterQualityAdvice = latestReading
-      ? latestReading.turbidityNtu <= 5
-        ? 'Water is within the safe turbidity range (0-5 NTU).'
-        : latestReading.turbidityNtu <= 15
-          ? 'Turbidity is borderline. Let the tap run for a moment and avoid drinking until it clears.'
-          : 'High turbidity detected. Do not drink the water and raise a support ticket.'
-      : 'No sensor reading is available yet.';
+    const wqEval = this.waterQuality
+      ? await this.waterQuality.evaluateReading(latestReading)
+      : latestReading
+        ? {
+            status:
+              latestReading.turbidityNtu <= 1.0
+                ? 'Normal (Turbidity Only — Incomplete Panel)'
+                : latestReading.turbidityNtu <= 5.0
+                  ? 'Warning'
+                  : 'Critical Alert',
+            cardValue:
+              latestReading.turbidityNtu <= 1.0
+                ? 'Normal (Partial)'
+                : latestReading.turbidityNtu <= 5.0
+                  ? 'Warning'
+                  : 'Alert',
+            tone:
+              latestReading.turbidityNtu <= 1.0
+                ? ('success' as const)
+                : latestReading.turbidityNtu <= 5.0
+                  ? ('warning' as const)
+                  : ('danger' as const),
+            advice:
+              latestReading.turbidityNtu <= 1.0
+                ? 'Turbidity is within threshold (<= 1.0 NTU), though pH, chlorine, and conductivity are not monitored on this device.'
+                : latestReading.turbidityNtu <= 5.0
+                  ? 'Turbidity exceeds 1.0 NTU warning limit. Monitor readings and flush tap.'
+                  : 'Turbidity exceeds 5.0 NTU critical threshold. Avoid drinking until inspected.',
+            panelComplete: false,
+            measuredParameters: ['turbidityNtu'],
+            breaches: [],
+          }
+        : {
+            status: 'Unknown',
+            cardValue: 'N/A',
+            tone: 'warning' as const,
+            advice: 'No sensor reading is available yet.',
+            panelComplete: false,
+            measuredParameters: [],
+            breaches: [],
+          };
+
+    const waterQuality = wqEval.status;
+    const waterQualityAdvice = wqEval.advice;
+
+    const waterQualityParts = latestReading
+      ? [
+          `Turb: ${latestReading.turbidityNtu} NTU`,
+          latestReading.ph != null ? `pH ${latestReading.ph}` : null,
+          latestReading.residualChlorineMgL != null ? `Cl ${latestReading.residualChlorineMgL} mg/L` : null,
+          latestReading.temperatureC != null ? `${latestReading.temperatureC}°C` : null,
+        ].filter(Boolean)
+      : [];
 
     const cards = [
       {
         title: 'Water Quality',
-        value: latestReading ? (latestReading.turbidityNtu <= 5 ? 'Safe' : 'Warning') : 'N/A',
-        subtitle: latestReading ? `Turbidity: ${latestReading.turbidityNtu} NTU` : 'No reading yet',
-        tone: latestReading && latestReading.turbidityNtu <= 5 ? 'success' : 'warning',
+        value: wqEval.cardValue,
+        subtitle: waterQualityParts.length ? waterQualityParts.join(' · ') : 'No reading yet',
+        tone: wqEval.tone,
       },
       {
         title: 'Current Usage',
@@ -186,6 +228,12 @@ export class AppService {
       meterId: device?.meterId ?? effectiveMeterId ?? 'Not assigned',
       flowRateLpm: latestReading?.flowRateLpm ?? 0.0,
       turbidityNtu: latestReading?.turbidityNtu ?? 0.0,
+      ph: latestReading?.ph ?? null,
+      conductivityUsCm: latestReading?.conductivityUsCm ?? null,
+      residualChlorineMgL: latestReading?.residualChlorineMgL ?? null,
+      temperatureC: latestReading?.temperatureC ?? null,
+      waterQualityPanelComplete: wqEval.panelComplete,
+      measuredQualityParameters: wqEval.measuredParameters,
       monthlyConsumptionLiters: monthlyUsage,
       dailyConsumptionLiters: dailyUsage,
       waterQualityStatus: waterQuality,
@@ -241,7 +289,12 @@ export class AppService {
       }
     }
     if (ticket.customerId) {
-      return this.devices.findByCustomerId(ticket.customerId);
+      const byCustomer = await this.devices.findByCustomerId(ticket.customerId);
+      if (byCustomer) return byCustomer;
+      const customer = await this.customers.findOne(ticket.customerId).catch(() => null);
+      if (customer?.meterId) {
+        return this.devices.findByMeterId(customer.meterId);
+      }
     }
     return null;
   }
@@ -284,6 +337,10 @@ export class AppService {
     if (lng < -180 || lng > 180) throw new BadRequestException('longitude must be between -180 and 180');
 
     const ticket = await this.tickets.findOneForTechnician(ticketId, technicianId);
+    const status = ticket.status.toLowerCase();
+    if (!['accepted', 'in_progress'].includes(status)) {
+      throw new BadRequestException('Accept the ticket before setting the meter GPS location.');
+    }
     const device = await this.resolveTicketDevice(ticket);
 
     if (!device) {
@@ -293,6 +350,14 @@ export class AppService {
     }
 
     await this.devices.updateByMeterId(device.meterId, { latitude: lat, longitude: lng });
+    await this.audit?.record({
+      actor: `Technician:${technicianId}`,
+      action: 'METER_LOCATION_RECORDED',
+      category: 'DEVICE',
+      targetEntity: device.meterId,
+      details: `Updated meter GPS location to (${lat}, ${lng}) for ticket ${ticketId}`,
+      status: 'SUCCESS',
+    });
     return {
       success: true,
       meterId: device.meterId,
@@ -305,6 +370,10 @@ export class AppService {
   /** Technician activates the ticket's meter for usage after installation. */
   async activateTicketMeter(ticketId: string, technicianId: string) {
     const ticket = await this.tickets.findOneForTechnician(ticketId, technicianId);
+    const status = ticket.status.toLowerCase();
+    if (!['accepted', 'in_progress'].includes(status)) {
+      throw new BadRequestException('Accept the ticket before activating the water meter.');
+    }
     const device = await this.resolveTicketDevice(ticket);
 
     if (!device) {
@@ -329,6 +398,15 @@ export class AppService {
         console.warn('activateTicketMeter: customer link failed', err);
       }
     }
+
+    await this.audit?.record({
+      actor: `Technician:${technicianId}`,
+      action: 'METER_ACTIVATED',
+      category: 'DEVICE',
+      targetEntity: device.meterId,
+      details: `Technician activated meter ${device.meterId} for ticket ${ticketId}`,
+      status: 'SUCCESS',
+    });
 
     return {
       success: true,

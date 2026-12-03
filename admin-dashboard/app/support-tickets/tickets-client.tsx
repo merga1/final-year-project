@@ -4,6 +4,7 @@ import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Pagination } from '../../components/pagination';
+import { adminProxyFetch } from '../../lib/client-api';
 
 const STATUS_LABELS: Record<string, string> = {
   pending: 'Awaiting Admin',
@@ -100,26 +101,19 @@ function formatTicketDate(dateStr?: string | null) {
   }
 }
 
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
-
 const ALL_STATUSES = ['all', 'pending', 'assigned', 'in_progress', 'awaiting_customer', 'resolved', 'closed'];
 
 export function TicketsClient({
   tickets,
   technicians,
   customers = [],
-  token,
   initialTechId,
   initialCustomerId,
 }: {
   tickets: any[];
   technicians: any[];
   customers?: any[];
-  token: string;
+  token?: string;
   initialTechId?: string;
   initialCustomerId?: string;
 }) {
@@ -183,7 +177,7 @@ export function TicketsClient({
     : scopedTickets.filter(t => normalizeStatus(t.status) === statusFilter);
 
   const counts: Record<string, number> = { all: scopedTickets.length };
-  for (const s of ['pending', 'assigned', 'in_progress', 'resolved', 'closed']) {
+  for (const s of ['pending', 'assigned', 'in_progress', 'awaiting_customer', 'resolved', 'closed']) {
     counts[s] = scopedTickets.filter(t => normalizeStatus(t.status) === s).length;
   }
 
@@ -235,11 +229,8 @@ export function TicketsClient({
     setAssigning(ticketId);
     setError('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/support-tickets/${ticketId}`, {
+      const res = await adminProxyFetch(`/api/admin/support-tickets/${ticketId}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ technicianId: techId, status: 'assigned' }),
       });
       if (!res.ok) throw new Error('Assignment failed');

@@ -1,9 +1,20 @@
+import 'dotenv/config';
 import pg from 'pg';
 
 const { Client } = pg;
+const connectionString = process.env.DATABASE_URL || process.env.POSTGRES_URL;
+
+if (!connectionString) {
+  console.error('Missing DATABASE_URL or POSTGRES_URL environment variable.');
+  process.exit(1);
+}
+
 const client = new Client({
-  connectionString: 'postgresql://postgres.qgjnfvpnjavztraelynf:14383814Bm.@aws-0-eu-west-1.pooler.supabase.com:5432/postgres',
-  ssl: { rejectUnauthorized: false },
+  connectionString,
+  ssl:
+    process.env.DB_SSL === 'disable'
+      ? false
+      : { rejectUnauthorized: process.env.DB_SSL === 'verify' },
 });
 
 async function main() {
@@ -17,16 +28,10 @@ async function main() {
   `);
 
   console.log('Migration applied successfully!');
-
-  // Check columns now
-  const tech = await client.query('select column_name from information_schema.columns where table_name = $1', ['technicians']);
-  console.log('Updated Technicians columns:', tech.rows.map(r => r.column_name).filter(c => c === 'mustChangePassword'));
-
-  const dev = await client.query('select column_name from information_schema.columns where table_name = $1', ['devices']);
-  console.log('Updated Devices columns:', dev.rows.map(r => r.column_name).filter(c => c === 'latitude' || c === 'longitude'));
-
   await client.end();
 }
 
-main().catch(console.error);
-
+main().catch((err) => {
+  console.error('Migration failed:', err.message);
+  process.exit(1);
+});

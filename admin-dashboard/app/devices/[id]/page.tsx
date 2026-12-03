@@ -20,25 +20,21 @@ export default async function DeviceDetailPage({ params }: { params: Promise<{ i
   if (!token) redirect('/login');
 
   try {
-    const [device, readings] = await Promise.all([
-      getDevice(token, id),
-      getDeviceReadings(token, id).catch(() => []),
-    ]);
-
+    const device = await getDevice(token, id);
     if (!device) notFound();
 
+    const [readings, cust] = await Promise.all([
+      getDeviceReadings(token, device.meterId ?? id).catch(() => []),
+      device.customerId ? getCustomer(token, device.customerId).catch(() => null) : Promise.resolve(null),
+    ]);
+
     let customerName = null;
-    if (device.customerId) {
-      try {
-        const cust = await getCustomer(token, device.customerId);
-        let raw = cust?.name;
-        if (!raw && (cust?.firstName || cust?.lastName)) {
-          raw = `${cust.firstName ?? ''} ${cust.lastName ?? ''}`.trim();
-        }
-        if (raw) customerName = toTitleCase(raw);
-      } catch {
-        // Customer lookup failed or not found
+    if (cust) {
+      let raw = cust?.name;
+      if (!raw && (cust?.firstName || cust?.lastName)) {
+        raw = `${cust.firstName ?? ''} ${cust.lastName ?? ''}`.trim();
       }
+      if (raw) customerName = toTitleCase(raw);
     }
 
     return (
@@ -46,7 +42,6 @@ export default async function DeviceDetailPage({ params }: { params: Promise<{ i
         <DeviceDetailClient
           device={{ ...device, customerName }}
           readings={readings}
-          token={token}
         />
       </AdminShell>
     );

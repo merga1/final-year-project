@@ -1,33 +1,67 @@
-import { Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Technician } from './technician.entity';
+import { AuditService } from '../audit/audit.service';
 import { CreateTechnicianDto } from './dto/create-technician.dto';
 import { UpdateTechnicianDto } from './dto/update-technician.dto';
 import * as bcrypt from 'bcrypt';
+
+export type SafeTechnician = Omit<Technician, 'passwordHash' | 'failedLoginAttempts' | 'lockedUntil'>;
 
 @Injectable()
 export class TechniciansService {
   constructor(
     @InjectRepository(Technician)
     private readonly repo: Repository<Technician>,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
-  findAll() {
-    return this.repo.find({ order: { createdAt: 'DESC' } });
+  private sanitize(technician: Technician): SafeTechnician {
+    const {
+      passwordHash: _pw,
+      failedLoginAttempts: _attempts,
+      lockedUntil: _lockedUntil,
+      ...safe
+    } = technician as Technician & Record<string, any>;
+    return safe as SafeTechnician;
   }
 
-  findByEmail(email: string) {
-    return this.repo.findOneBy({ email: email.trim().toLowerCase() });
+  async findAll(): Promise<SafeTechnician[]> {
+    const rows = await this.repo.find({ order: { createdAt: 'DESC' } });
+    return rows.map((r) => this.sanitize(r));
   }
 
-  async findOne(id: string) {
+  async findByEmail(email: string): Promise<SafeTechnician | null> {
+    const tech = await this.repo.findOneBy({ email: email.trim().toLowerCase() });
+    return tech ? this.sanitize(tech) : null;
+  }
+
+  /** Internal auth-only lookup returning `passwordHash` and lockout state. */
+  async findByEmailWithAuth(email: string): Promise<Technician | null> {
+    return this.repo
+      .createQueryBuilder('t')
+      .addSelect('t.passwordHash')
+      .where('LOWER(t.email) = :email', { email: email.trim().toLowerCase() })
+      .getOne();
+  }
+
+  /** Internal auth-only lookup by ID returning `passwordHash`. */
+  async findOneWithAuth(id: string): Promise<Technician | null> {
+    return this.repo
+      .createQueryBuilder('t')
+      .addSelect('t.passwordHash')
+      .where('t.id = :id', { id })
+      .getOne();
+  }
+
+  async findOne(id: string): Promise<SafeTechnician> {
     const tech = await this.repo.findOneBy({ id });
     if (!tech) throw new NotFoundException(`Technician ${id} not found`);
-    return tech;
+    return this.sanitize(tech);
   }
 
-  async create(dto: CreateTechnicianDto) {
+  async create(dto: CreateTechnicianDto): Promise<SafeTechnician> {
     const email = dto.email.trim().toLowerCase();
     const existing = await this.findByEmail(email);
     if (existing) {
@@ -52,11 +86,20 @@ export class TechniciansService {
       completedRepairs: 0,
       mustChangePassword: true,
     });
-    return this.repo.save(tech);
+    const saved = await this.repo.save(tech);
+    await this.audit?.record({
+      actor: 'Admin',
+      action: 'TECHNICIAN_CREATED',
+      category: 'TECHNICIAN',
+      targetEntity: saved.id,
+      details: `Provisioned technician ${saved.email} (${saved.zone})`,
+      status: 'SUCCESS',
+    });
+    return this.sanitize(saved);
   }
 
   /** Admin edits from the dashboard (validated fields only; password is re-hashed). */
-  async updateFromAdmin(id: string, dto: UpdateTechnicianDto) {
+  async updateFromAdmin(id: string, dto: UpdateTechnicianDto): Promise<SafeTechnician> {
     const { password, ...rest } = dto;
     const data: Partial<Technician> = { ...rest };
     if (password) {
@@ -64,11 +107,20 @@ export class TechniciansService {
       // When an admin resets the password the technician must change it on next login.
       data.mustChangePassword = true;
     }
-    return this.update(id, data);
+    const updated = await this.update(id, data);
+    await this.audit?.record({
+      actor: 'Admin',
+      action: password ? 'TECHNICIAN_PASSWORD_RESET' : 'TECHNICIAN_UPDATED',
+      category: 'TECHNICIAN',
+      targetEntity: id,
+      details: `Admin updated technician (${Object.keys(rest).join(', ') || 'password reset'})`,
+      status: 'SUCCESS',
+    });
+    return updated;
   }
 
   /** Internal update (also used by the ticket workflow for job counters). */
-  async update(id: string, data: Partial<Technician>) {
+  async update(id: string, data: Partial<Technician>): Promise<SafeTechnician> {
     const existing = await this.findOne(id);
     if (data.firstName || data.lastName) {
       const first = data.firstName ?? existing.firstName ?? '';
@@ -79,11 +131,12 @@ export class TechniciansService {
     return this.findOne(id);
   }
 
-  findTop(limit = 5) {
-    return this.repo.find({
+  async findTop(limit = 5): Promise<SafeTechnician[]> {
+    const rows = await this.repo.find({
       order: { completedRepairs: 'DESC' },
       take: limit,
     });
+    return rows.map((r) => this.sanitize(r));
   }
 
   count() {
@@ -97,5 +150,9 @@ export class TechniciansService {
   async updatePassword(id: string, passwordHash: string) {
     await this.findOne(id);
     await this.repo.update(id, { passwordHash, mustChangePassword: false });
+  }
+
+  async updateLockoutState(id: string, failedLoginAttempts: number, lockedUntil: Date | null) {
+    await this.repo.update(id, { failedLoginAttempts, lockedUntil });
   }
 }

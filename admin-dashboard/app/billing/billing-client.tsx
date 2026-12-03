@@ -258,8 +258,25 @@ export function BillingClient({
                   <td className="text-muted-sm" suppressHydrationWarning>
                     {formatPeriod(b.periodStart ?? b.billingPeriodStart, b.periodEnd ?? b.billingPeriodEnd, b.period ?? b.billingPeriod)}
                   </td>
-                  <td>{b.usageLiters != null ? `${Number(b.usageLiters).toLocaleString()} L` : '—'}</td>
-                  <td className="text-muted-sm">{b.rate ? `ETB ${b.rate}/L` : 'Standard'}</td>
+                  <td>
+                    {b.usageLiters != null ? `${Number(b.usageLiters).toLocaleString()} L` : '—'}
+                    {b.isEstimated && (
+                      <span
+                        className="status-badge status-warn"
+                        style={{ marginLeft: 6, fontSize: '0.68rem', padding: '1px 6px' }}
+                        title={b.estimationReason || 'Estimated due to missing meter readings'}
+                      >
+                        Estimated
+                      </span>
+                    )}
+                  </td>
+                  <td className="text-muted-sm">
+                    {b.tariffSnapshot?.name
+                      ? `${b.tariffSnapshot.name} (ETB ${b.rate ?? 5}/100L)`
+                      : b.rate
+                        ? `ETB ${b.rate}/100L`
+                        : 'Standard'}
+                  </td>
                   <td style={{ fontWeight: 700, color: '#0f172a' }}>
                     ETB {Number(b.amountEtb ?? 0).toLocaleString()}
                   </td>
@@ -349,7 +366,12 @@ export function BillingClient({
               </div>
               <div className="detail-field-row">
                 <dt>Tariff Rate</dt>
-                <dd>ETB {selectedBill.rate ?? 5} per Liter</dd>
+                <dd>
+                  {selectedBill.tariffSnapshot?.name
+                    ? `${selectedBill.tariffSnapshot.name} — ETB ${selectedBill.rate ?? 5} per 100L`
+                    : `ETB ${selectedBill.rate ?? 5} per 100L`}
+                  {selectedBill.fixedChargeEtb ? ` (+ ETB ${selectedBill.fixedChargeEtb} fixed)` : ''}
+                </dd>
               </div>
               <div className="detail-field-row">
                 <dt>Total Billed</dt>

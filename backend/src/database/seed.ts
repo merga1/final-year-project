@@ -10,19 +10,81 @@ import * as path from 'path';
 
 import { Customer } from '../customers/customer.entity';
 import { Device } from '../devices/device.entity';
+import { MeterLifecycleEvent } from '../devices/meter-lifecycle-event.entity';
 import { DeviceReading } from '../readings/device-reading.entity';
 import { Bill } from '../billing/bill.entity';
+import { Tariff, TariffBlock } from '../billing/tariff.entity';
+import { BillAdjustment } from '../billing/bill-adjustment.entity';
+import { BillDispute } from '../billing/bill-dispute.entity';
 import { Payment } from '../payments/payment.entity';
+import { PaymentWebhookEvent } from '../payments/payment-webhook-event.entity';
 import { Alert } from '../alerts/alert.entity';
+import { AnomalyRule } from '../alerts/anomaly-rule.entity';
+import { DEFAULT_ANOMALY_RULES } from '../alerts/anomaly.service';
 import { SupportTicket } from '../support-tickets/support-ticket.entity';
 import { Technician } from '../technicians/technician.entity';
 import { Notification } from '../notifications/notification.entity';
+import { NotificationPreference } from '../notifications/notification-preference.entity';
+import { NotificationDelivery } from '../notifications/notification-delivery.entity';
 import { ValveCommand } from '../devices/valve-command.entity';
+import { DeviceCredential } from '../devices/device-credential.entity';
+import { WaterQualityThreshold } from '../devices/water-quality-threshold.entity';
+import { DEFAULT_WATER_QUALITY_THRESHOLDS } from '../devices/water-quality.service';
 import { AuditLog } from '../audit/audit-log.entity';
+import { RefreshSession } from '../auth/refresh-session.entity';
+import { PasswordResetToken } from '../auth/password-reset-token.entity';
+import { WaterSource } from '../distribution/water-source.entity';
+import { WaterSourceLog } from '../distribution/water-source-log.entity';
+import { Reservoir } from '../distribution/reservoir.entity';
+import { ReservoirLevelLog } from '../distribution/reservoir-level-log.entity';
+import { Pump } from '../distribution/pump.entity';
+import { PumpMaintenanceLog } from '../distribution/pump-maintenance-log.entity';
+import { DistributionPipeline } from '../distribution/distribution-pipeline.entity';
+import { LeakReport } from '../distribution/leak-report.entity';
+import { NrwReport } from '../nrw/nrw-report.entity';
+import { calculateWaterBalance } from '../nrw/nrw-formula';
+import { InventoryItem } from '../inventory/inventory-item.entity';
+import { InventoryTransaction } from '../inventory/inventory-transaction.entity';
 import { getDatabaseUrl } from '../config/env';
 
 const dbUrl = getDatabaseUrl();
-const ENTITIES = [Customer, Device, DeviceReading, Bill, Payment, Alert, SupportTicket, Technician, Notification, ValveCommand, AuditLog];
+const ENTITIES = [
+  Customer,
+  Device,
+  MeterLifecycleEvent,
+  DeviceReading,
+  Bill,
+  Tariff,
+  TariffBlock,
+  BillAdjustment,
+  BillDispute,
+  Payment,
+  PaymentWebhookEvent,
+  Alert,
+  AnomalyRule,
+  SupportTicket,
+  Technician,
+  Notification,
+  NotificationPreference,
+  NotificationDelivery,
+  ValveCommand,
+  DeviceCredential,
+  WaterQualityThreshold,
+  AuditLog,
+  RefreshSession,
+  PasswordResetToken,
+  WaterSource,
+  WaterSourceLog,
+  Reservoir,
+  ReservoirLevelLog,
+  Pump,
+  PumpMaintenanceLog,
+  DistributionPipeline,
+  LeakReport,
+  NrwReport,
+  InventoryItem,
+  InventoryTransaction,
+];
 
 const ds = new DataSource(
   dbUrl
@@ -57,16 +119,40 @@ async function seed() {
 
   // Clear existing demo tables to ensure consistent seed matching screenshots
   await ds.query('DELETE FROM support_tickets');
+  await ds.query('DELETE FROM payment_webhook_events');
   await ds.query('DELETE FROM payments');
+  await ds.query('DELETE FROM bill_disputes');
+  await ds.query('DELETE FROM bill_adjustments');
   await ds.query('DELETE FROM bills');
+  await ds.query('DELETE FROM tariff_blocks');
+  await ds.query('DELETE FROM tariffs');
   await ds.query('DELETE FROM alerts');
+  await ds.query('DELETE FROM anomaly_rules');
+  await ds.query('DELETE FROM notification_deliveries');
+  await ds.query('DELETE FROM notification_preferences');
   await ds.query('DELETE FROM notifications');
   await ds.query('DELETE FROM valve_commands');
+  await ds.query('DELETE FROM device_credentials');
+  await ds.query('DELETE FROM meter_lifecycle_events');
+  await ds.query('DELETE FROM water_quality_thresholds');
   await ds.query('DELETE FROM device_readings');
   await ds.query('DELETE FROM devices');
   await ds.query('DELETE FROM technicians');
   await ds.query('DELETE FROM customers');
   await ds.query('DELETE FROM audit_logs');
+  await ds.query('DELETE FROM refresh_sessions');
+  await ds.query('DELETE FROM password_reset_tokens');
+  await ds.query('DELETE FROM leak_reports').catch(() => undefined);
+  await ds.query('DELETE FROM distribution_pipelines').catch(() => undefined);
+  await ds.query('DELETE FROM pump_maintenance_logs').catch(() => undefined);
+  await ds.query('DELETE FROM pumps').catch(() => undefined);
+  await ds.query('DELETE FROM reservoir_level_logs').catch(() => undefined);
+  await ds.query('DELETE FROM reservoirs').catch(() => undefined);
+  await ds.query('DELETE FROM water_source_logs').catch(() => undefined);
+  await ds.query('DELETE FROM water_sources').catch(() => undefined);
+  await ds.query('DELETE FROM nrw_reports').catch(() => undefined);
+  await ds.query('DELETE FROM inventory_transactions').catch(() => undefined);
+  await ds.query('DELETE FROM inventory_items').catch(() => undefined);
 
   // Seed Admin Accounts
   const admin1 = await customerRepo.save(customerRepo.create({
@@ -312,12 +398,12 @@ async function seed() {
     .execute();
   console.log('✅ Seeded 13 technicians');
 
-  // Seed Devices
+  // Seed Devices (with Addis Ababa coordinates for GIS visualization)
   const deviceRepo = ds.getRepository(Device);
-  const d0 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-001', customerId: c1.id, zone: 'Zone A', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 92, lastSeenAt: new Date() }));
-  const d1 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-018', customerId: c2.id, zone: 'Zone B', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 84, lastSeenAt: new Date() }));
-  const d2 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-042', customerId: c3.id, zone: 'Zone C', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 78, lastSeenAt: new Date() }));
-  const d3 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-005', customerId: c4.id, zone: 'Zone A', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 95, lastSeenAt: new Date() }));
+  const d0 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-001', customerId: c1.id, zone: 'Zone A', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 92, latitude: 9.0192, longitude: 38.7525, simNumber: 'SIM-1001', firmwareVersion: 'v2.4.1', lastSeenAt: new Date() }));
+  const d1 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-018', customerId: c2.id, zone: 'Zone B', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 84, latitude: 9.0054, longitude: 38.7636, simNumber: 'SIM-1018', firmwareVersion: 'v2.4.1', lastSeenAt: new Date() }));
+  const d2 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-042', customerId: c3.id, zone: 'Zone C', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 78, latitude: 9.0318, longitude: 38.7469, simNumber: 'SIM-1042', firmwareVersion: 'v2.4.0', lastSeenAt: new Date() }));
+  const d3 = await deviceRepo.save(deviceRepo.create({ meterId: 'ESP32-005', customerId: c4.id, zone: 'Zone A', connectivity: 'ONLINE', valveState: 'OPEN', batteryPercent: 95, latitude: 9.0245, longitude: 38.7591, simNumber: 'SIM-1005', firmwareVersion: 'v2.4.1', lastSeenAt: new Date() }));
   console.log('✅ Seeded devices');
 
   // Seed Support Tickets matching screenshot (Page 3)
@@ -442,16 +528,435 @@ async function seed() {
     auditRepo.create({ actor: 'System (Safety Watchdog)', action: 'ALARM_TRIGGERED', category: 'DEVICE', targetEntity: 'ESP32-042', details: 'High flow rate threshold exceeded.', status: 'WARNING', createdAt: minutesAgo(90) }),
   ]);
 
+  // Seed Default Tariffs
+  const tariffRepo = ds.getRepository(Tariff);
+  const blockRepo = ds.getRepository(TariffBlock);
+  const resTariff = await tariffRepo.save(
+    tariffRepo.create({
+      name: 'Residential Block Tariff 2026',
+      customerCategory: 'residential',
+      fixedMonthlyChargeEtb: 25,
+      effectiveFrom: '2026-01-01',
+      isActive: true,
+      version: 1,
+    }),
+  );
+  await blockRepo.save([
+    blockRepo.create({ tariffId: resTariff.id, blockOrder: 1, minLiters: 0, maxLiters: 5000, ratePerUnitEtb: 3.5, unitSizeLiters: 100 }),
+    blockRepo.create({ tariffId: resTariff.id, blockOrder: 2, minLiters: 5000, maxLiters: 15000, ratePerUnitEtb: 5, unitSizeLiters: 100 }),
+    blockRepo.create({ tariffId: resTariff.id, blockOrder: 3, minLiters: 15000, maxLiters: null, ratePerUnitEtb: 8, unitSizeLiters: 100 }),
+  ]);
+
+  const comTariff = await tariffRepo.save(
+    tariffRepo.create({
+      name: 'Commercial Block Tariff 2026',
+      customerCategory: 'commercial',
+      fixedMonthlyChargeEtb: 120,
+      effectiveFrom: '2026-01-01',
+      isActive: true,
+      version: 1,
+    }),
+  );
+  await blockRepo.save([
+    blockRepo.create({ tariffId: comTariff.id, blockOrder: 1, minLiters: 0, maxLiters: 20000, ratePerUnitEtb: 7, unitSizeLiters: 100 }),
+    blockRepo.create({ tariffId: comTariff.id, blockOrder: 2, minLiters: 20000, maxLiters: null, ratePerUnitEtb: 10.5, unitSizeLiters: 100 }),
+  ]);
+
   // Seed Bills & Payments
   const billRepo = ds.getRepository(Bill);
   await billRepo.save([
-    billRepo.create({ customerId: c1.id, customerName: c1.name, usageLiters: 4800, amountEtb: 420, status: 'pending', periodStart: '2026-08-01', periodEnd: '2026-08-31', dueDate: '2026-09-05' }),
-    billRepo.create({ customerId: c2.id, customerName: c2.name, usageLiters: 6200, amountEtb: 544, status: 'paid', periodStart: '2026-08-01', periodEnd: '2026-08-31', dueDate: '2026-09-05' }),
+    billRepo.create({ customerId: c1.id, customerName: c1.name, billingPeriod: '2026-08', usageLiters: 4800, amountEtb: 420, status: 'pending', periodStart: '2026-08-01', periodEnd: '2026-08-31', dueDate: '2026-09-05' }),
+    billRepo.create({ customerId: c2.id, customerName: c2.name, billingPeriod: '2026-08', usageLiters: 6200, amountEtb: 544, status: 'paid', periodStart: '2026-08-01', periodEnd: '2026-08-31', dueDate: '2026-09-05' }),
   ]);
 
   const paymentRepo = ds.getRepository(Payment);
   await paymentRepo.save([
     paymentRepo.create({ customerId: c2.id, customerName: c2.name, amount: 544, method: 'chapa', reference: 'CHP-00291', status: 'verified' }),
+  ]);
+
+  // Seed initial notifications across customer, technician, and admin roles
+  const notificationRepo = ds.getRepository(Notification);
+  await notificationRepo.save([
+    notificationRepo.create({
+      userId: c1.id,
+      audience: 'customer',
+      type: 'ticket_assignment',
+      title: 'Technician assigned',
+      message: `${t1.name} is assigned to your valve ticket.`,
+      relatedId: '67f7e112-dc4d-1ecc-7052-d2bc00000005',
+      read: false,
+    }),
+    notificationRepo.create({
+      userId: c1.id,
+      audience: 'customer',
+      type: 'bill_generated',
+      title: 'Water bill pending',
+      message: 'Your August water bill of ETB 420.00 is ready for payment.',
+      read: false,
+    }),
+    notificationRepo.create({
+      userId: t0.id,
+      audience: 'technician',
+      type: 'ticket_assignment',
+      title: 'New ticket assigned',
+      message: 'LEAK: Pipe leak detected near meter box (High priority).',
+      relatedId: '67f7e099-dc4d-1ecc-7052-d2bc00000004',
+      read: false,
+    }),
+    notificationRepo.create({
+      userId: admin1.id,
+      audience: 'admin',
+      type: 'ticket_created',
+      title: 'Unassigned customer ticket',
+      message: `${c3.name} has a pending flow rate fluctuation ticket awaiting assignment.`,
+      relatedId: '67f7e058-dc4d-1ecc-7052-d2bc00000003',
+      read: false,
+    }),
+    notificationRepo.create({
+      userId: admin2.id,
+      audience: 'admin',
+      type: 'ticket_created',
+      title: 'Unassigned customer ticket',
+      message: `${c3.name} has a pending flow rate fluctuation ticket awaiting assignment.`,
+      relatedId: '67f7e058-dc4d-1ecc-7052-d2bc00000003',
+      read: false,
+    }),
+  ]);
+
+  // Seed default WHO-aligned water quality thresholds
+  const thresholdRepo = ds.getRepository(WaterQualityThreshold);
+  await thresholdRepo.save(
+    DEFAULT_WATER_QUALITY_THRESHOLDS.map((t) => thresholdRepo.create(t)),
+  );
+
+  // Seed default configurable leak & consumption anomaly rules
+  const anomalyRepo = ds.getRepository(AnomalyRule);
+  await anomalyRepo.save(
+    DEFAULT_ANOMALY_RULES.map((r) => anomalyRepo.create(r)),
+  );
+
+  // Phase 3.1 — Water distribution demo assets (Addis Ababa coords near seeded meters)
+  const sourceRepo = ds.getRepository(WaterSource);
+  const sourceLogRepo = ds.getRepository(WaterSourceLog);
+  const reservoirRepo = ds.getRepository(Reservoir);
+  const levelLogRepo = ds.getRepository(ReservoirLevelLog);
+  const pumpRepo = ds.getRepository(Pump);
+  const pumpMaintRepo = ds.getRepository(PumpMaintenanceLog);
+  const pipelineRepo = ds.getRepository(DistributionPipeline);
+  const leakRepo = ds.getRepository(LeakReport);
+
+  const sourceA = await sourceRepo.save(
+    sourceRepo.create({
+      name: 'Legedadi Treatment Plant',
+      sourceType: 'treatment_plant',
+      operationalZone: 'Zone A',
+      latitude: 9.035,
+      longitude: 38.79,
+      designCapacityLitersPerDay: 120_000_000,
+      status: 'operational',
+    }),
+  );
+  const sourceB = await sourceRepo.save(
+    sourceRepo.create({
+      name: 'Akaki Borehole Cluster',
+      sourceType: 'borehole',
+      operationalZone: 'Zone B',
+      latitude: 8.98,
+      longitude: 38.76,
+      designCapacityLitersPerDay: 18_000_000,
+      status: 'operational',
+    }),
+  );
+
+  const now = new Date();
+  const dayAgo = new Date(now.getTime() - 24 * 3600_000);
+  await sourceLogRepo.save([
+    sourceLogRepo.create({
+      sourceId: sourceA.id,
+      volumeSuppliedLiters: 95_000_000,
+      periodStart: dayAgo,
+      periodEnd: now,
+      entryMode: 'manual',
+      recordedById: admin1.id,
+    }),
+    sourceLogRepo.create({
+      sourceId: sourceB.id,
+      volumeSuppliedLiters: 14_200_000,
+      periodStart: dayAgo,
+      periodEnd: now,
+      entryMode: 'telemetry',
+      recordedById: admin1.id,
+    }),
+  ]);
+
+  const tankNorth = await reservoirRepo.save(
+    reservoirRepo.create({
+      name: 'Bole Elevated Tank',
+      operationalZone: 'Zone A',
+      latitude: 9.022,
+      longitude: 38.78,
+      maxCapacityLiters: 5_000_000,
+      currentLevelLiters: 3_650_000,
+      lowThresholdPct: 20,
+      overflowThresholdPct: 95,
+      status: 'operational',
+    }),
+  );
+  const tankSouth = await reservoirRepo.save(
+    reservoirRepo.create({
+      name: 'Kaliti Ground Reservoir',
+      operationalZone: 'Zone B',
+      latitude: 8.995,
+      longitude: 38.755,
+      maxCapacityLiters: 8_000_000,
+      currentLevelLiters: 1_200_000,
+      lowThresholdPct: 20,
+      overflowThresholdPct: 95,
+      status: 'low',
+    }),
+  );
+  await levelLogRepo.save([
+    levelLogRepo.create({
+      reservoirId: tankNorth.id,
+      levelLiters: 3_650_000,
+      percentFull: 73,
+      entryMode: 'manual',
+      recordedById: admin1.id,
+      recordedAt: now,
+    }),
+    levelLogRepo.create({
+      reservoirId: tankSouth.id,
+      levelLiters: 1_200_000,
+      percentFull: 15,
+      entryMode: 'telemetry',
+      recordedById: admin1.id,
+      recordedAt: now,
+    }),
+  ]);
+
+  const pump1 = await pumpRepo.save(
+    pumpRepo.create({
+      name: 'Bole Booster P-1',
+      pumpType: 'booster',
+      sourceId: sourceA.id,
+      reservoirId: tankNorth.id,
+      operationalZone: 'Zone A',
+      latitude: 9.02,
+      longitude: 38.775,
+      status: 'running',
+      ratedFlowLpm: 4500,
+      powerKw: 75,
+      lastTelemetryAt: now,
+    }),
+  );
+  await pumpRepo.save(
+    pumpRepo.create({
+      name: 'Kaliti Transfer P-2',
+      pumpType: 'transfer',
+      sourceId: sourceB.id,
+      reservoirId: tankSouth.id,
+      operationalZone: 'Zone B',
+      latitude: 8.992,
+      longitude: 38.752,
+      status: 'fault',
+      ratedFlowLpm: 3200,
+      powerKw: 55,
+      lastTelemetryAt: dayAgo,
+    }),
+  );
+  await pumpMaintRepo.save(
+    pumpMaintRepo.create({
+      pumpId: pump1.id,
+      maintenanceType: 'routine_service',
+      description: 'Quarterly bearing lubrication and seal check',
+      costEtb: 8500,
+      performedAt: dayAgo,
+      recordedById: admin1.id,
+    }),
+  );
+
+  const pipeMain = await pipelineRepo.save(
+    pipelineRepo.create({
+      name: 'Bole Trunk Main',
+      code: 'PIPE-A-01',
+      operationalZone: 'Zone A',
+      material: 'DI',
+      diameterMm: 400,
+      lengthMeters: 2200,
+      pathCoordinates: [
+        [9.035, 38.79],
+        [9.028, 38.785],
+        [9.022, 38.78],
+        [9.016, 38.772],
+      ],
+      status: 'operational',
+    }),
+  );
+  await pipelineRepo.save(
+    pipelineRepo.create({
+      name: 'Kaliti Feeder',
+      code: 'PIPE-B-02',
+      operationalZone: 'Zone B',
+      material: 'PVC',
+      diameterMm: 250,
+      lengthMeters: 1400,
+      pathCoordinates: [
+        [8.98, 38.76],
+        [8.988, 38.757],
+        [8.995, 38.755],
+        [9.002, 38.75],
+      ],
+      status: 'leaking',
+    }),
+  );
+
+  await leakRepo.save(
+    leakRepo.create({
+      pipelineId: pipeMain.id,
+      operationalZone: 'Zone A',
+      latitude: 9.024,
+      longitude: 38.782,
+      severity: 'high',
+      estimatedLossLitersPerHour: 1800,
+      status: 'reported',
+      description: 'Visible surface wetness near Bole trunk tee',
+      reportedAt: now,
+      reportedById: admin1.id,
+    }),
+  );
+
+  // Phase 3.2 — sample NRW snapshots (utility + zone) for trend/hotspot UI
+  const nrwRepo = ds.getRepository(NrwReport);
+  const periodKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
+  const prevKey = `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}`;
+
+  const snapUtility = calculateWaterBalance({
+    systemInputLiters: 109_200_000,
+    billedAuthorizedLiters: 78_500_000,
+    unbilledAuthorizedLiters: 2_000_000,
+    physicalLossesEstimateLiters: 12_000_000,
+  });
+  const snapPrev = calculateWaterBalance({
+    systemInputLiters: 105_000_000,
+    billedAuthorizedLiters: 76_000_000,
+    unbilledAuthorizedLiters: 1_800_000,
+    physicalLossesEstimateLiters: 11_000_000,
+  });
+  const snapZoneA = calculateWaterBalance({
+    systemInputLiters: 95_000_000,
+    billedAuthorizedLiters: 62_000_000,
+    unbilledAuthorizedLiters: 1_200_000,
+    physicalLossesEstimateLiters: 9_500_000,
+  });
+  const snapZoneB = calculateWaterBalance({
+    systemInputLiters: 14_200_000,
+    billedAuthorizedLiters: 9_800_000,
+    unbilledAuthorizedLiters: 400_000,
+    physicalLossesEstimateLiters: 2_100_000,
+  });
+
+  await nrwRepo.save([
+    nrwRepo.create({
+      periodType: 'monthly',
+      periodKey: prevKey,
+      operationalZone: null,
+      ...snapPrev,
+      calculatedAt: prev,
+      notes: 'Seeded prior month utility snapshot',
+      calculatedById: admin1.id,
+    }),
+    nrwRepo.create({
+      periodType: 'monthly',
+      periodKey,
+      operationalZone: null,
+      ...snapUtility,
+      calculatedAt: now,
+      notes: 'Seeded current month utility snapshot',
+      calculatedById: admin1.id,
+    }),
+    nrwRepo.create({
+      periodType: 'monthly',
+      periodKey,
+      operationalZone: 'Zone A',
+      ...snapZoneA,
+      calculatedAt: now,
+      calculatedById: admin1.id,
+    }),
+    nrwRepo.create({
+      periodType: 'monthly',
+      periodKey,
+      operationalZone: 'Zone B',
+      ...snapZoneB,
+      calculatedAt: now,
+      calculatedById: admin1.id,
+    }),
+  ]);
+
+  // Phase 3.3 — spare parts catalog
+  const invRepo = ds.getRepository(InventoryItem);
+  const invTxRepo = ds.getRepository(InventoryTransaction);
+  const seal = await invRepo.save(
+    invRepo.create({
+      sku: 'SEAL-MECH-40',
+      name: 'Mechanical Seal 40mm',
+      category: 'seal',
+      unit: 'ea',
+      quantityOnHand: 4,
+      reorderThreshold: 6,
+      unitCostEtb: 1850,
+      locationBin: 'B-12',
+    }),
+  );
+  const valve = await invRepo.save(
+    invRepo.create({
+      sku: 'VALVE-GATE-20',
+      name: 'Gate Valve 20mm',
+      category: 'valve',
+      unit: 'ea',
+      quantityOnHand: 24,
+      reorderThreshold: 10,
+      unitCostEtb: 420,
+      locationBin: 'A-03',
+    }),
+  );
+  const meter = await invRepo.save(
+    invRepo.create({
+      sku: 'METER-ULTR-DN20',
+      name: 'Ultrasonic Meter DN20',
+      category: 'meter',
+      unit: 'ea',
+      quantityOnHand: 12,
+      reorderThreshold: 8,
+      unitCostEtb: 9800,
+      locationBin: 'C-01',
+    }),
+  );
+  await invTxRepo.save([
+    invTxRepo.create({
+      itemId: seal.id,
+      transactionType: 'restock',
+      quantityDelta: 4,
+      quantityAfter: 4,
+      performedById: admin1.id,
+      notes: 'Initial seed stock',
+    }),
+    invTxRepo.create({
+      itemId: valve.id,
+      transactionType: 'restock',
+      quantityDelta: 24,
+      quantityAfter: 24,
+      performedById: admin1.id,
+      notes: 'Initial seed stock',
+    }),
+    invTxRepo.create({
+      itemId: meter.id,
+      transactionType: 'restock',
+      quantityDelta: 12,
+      quantityAfter: 12,
+      performedById: admin1.id,
+      notes: 'Initial seed stock',
+    }),
   ]);
 
   await ds.destroy();

@@ -11,7 +11,7 @@ export default async function ProfilePage() {
 
   return (
     <AdminShell currentPath="/profile" title="Administrator Profile">
-      <ProfileClient user={user} token={token} />
+      <ProfileClient user={user} />
     </AdminShell>
   );
 }

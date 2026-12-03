@@ -1,45 +1,38 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:smart_water_mobile/main.dart';
 import 'package:smart_water_mobile/screens/login_screen.dart';
-import 'package:smart_water_mobile/screens/role_select_screen.dart';
+import 'package:smart_water_mobile/screens/register_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('logged-out app asks the user to choose a portal', (WidgetTester tester) async {
+  testWidgets('logged-out app opens the unified sign-in screen',
+      (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const SmartWaterApp());
-    await tester.pumpAndSettle();
-
-    expect(find.byType(RoleSelectScreen), findsOneWidget);
-    expect(find.text('Customer'), findsOneWidget);
-    expect(find.text('Technician'), findsOneWidget);
-  });
-
-  testWidgets('choosing Customer opens the customer login', (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const SmartWaterApp());
-    await tester.pumpAndSettle();
-
-    await tester.tap(find.text('Customer'));
     await tester.pumpAndSettle();
 
     expect(find.byType(LoginScreen), findsOneWidget);
-    expect(find.text('Customer Login'), findsOneWidget);
+    expect(find.widgetWithText(ElevatedButton, 'Sign In'), findsOneWidget);
+    expect(
+      find.text('Technicians: use the credentials provided by your administrator.'),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('choosing Technician opens the technician login', (WidgetTester tester) async {
+  testWidgets('customer can navigate to Sign up screen',
+      (WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(const SmartWaterApp());
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Technician'));
+    await tester.ensureVisible(find.text('Sign up'));
+    await tester.tap(find.text('Sign up'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(LoginScreen), findsOneWidget);
-    expect(find.text('Technician Login'), findsOneWidget);
-    // Technicians cannot self-register.
-    expect(find.text('Sign up'), findsNothing);
+    expect(find.byType(RegisterScreen), findsOneWidget);
+    expect(find.text('Sign up as a customer'), findsOneWidget);
   });
 }

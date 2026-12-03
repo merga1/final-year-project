@@ -48,7 +48,6 @@ export default async function AlertsPage() {
           alerts={enriched}
           technicians={technicians || []}
           customers={customers || []}
-          token={token}
         />
       </AdminShell>
     );
@@ -60,7 +59,6 @@ export default async function AlertsPage() {
           alerts={[]}
           technicians={[]}
           customers={[]}
-          token={token}
         />
       </AdminShell>
     );

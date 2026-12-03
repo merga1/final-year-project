@@ -6,12 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
-
-function getCookie(name: string): string {
-  if (typeof document === 'undefined') return '';
-  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-  return match ? match[2] : '';
-}
+import { adminProxyFetch } from '../../../lib/client-api';
 
 function BatteryIndicator({ percent }: { percent: number | null | undefined }) {
   if (percent == null) return <span className="text-muted-sm">—</span>;
@@ -68,27 +63,30 @@ function formatLastSeen(dateStr?: string | null) {
 export function DeviceDetailClient({
   device,
   readings,
-  token,
 }: {
   device: any;
   readings: any[];
-  token: string;
+  token?: string;
 }) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [lifecycleType, setLifecycleType] = useState<'calibrated' | 'fault' | 'repaired' | 'replaced' | 'decommissioned'>('calibrated');
+  const [lifecycleNotes, setLifecycleNotes] = useState('');
+  const [replacementMeterId, setReplacementMeterId] = useState('');
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
 
   const isActive = (device.connectivity ?? '').toUpperCase() !== 'OFFLINE';
 
   const chartData = [...readings]
-    .sort((a, b) => new Date(a.createdAt ?? a.timestamp).getTime() - new Date(b.createdAt ?? b.timestamp).getTime())
+    .sort((a, b) => new Date(a.timestamp ?? a.createdAt).getTime() - new Date(b.timestamp ?? b.createdAt).getTime())
     .slice(-20)
     .map(r => ({
-      time: (r.createdAt ?? r.timestamp)
-        ? new Date(r.createdAt ?? r.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      time: (r.timestamp ?? r.createdAt)
+        ? new Date(r.timestamp ?? r.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         : '—',
-      flow: parseFloat(r.flowLitersPerMin ?? r.flow ?? 0),
+      flow: parseFloat(r.flowRateLpm ?? r.flowLitersPerMin ?? r.flow ?? 0),
       turbidity: parseFloat(r.turbidityNtu ?? r.turbidity ?? 0),
     }));
 
@@ -99,11 +97,8 @@ export function DeviceDetailClient({
     setError('');
     setSuccess('');
     try {
-      const API = (process.env.NEXT_PUBLIC_API_URL ?? 'https://backend-five-liart-75.vercel.app').replace(String.fromCharCode(0xFEFF), '').trim();
-      const t = getCookie('sw_token') || token;
-      const res = await fetch(`${API}/api/admin/devices/${device.id ?? device.meterId}/${action}`, {
+      const res = await adminProxyFetch(`/api/admin/devices/${device.id ?? device.meterId}/${action}`, {
         method: 'PATCH',
-        headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' },
       });
       if (!res.ok) throw new Error('Failed');
       setSuccess(`Device ${action}d successfully.`);
@@ -112,6 +107,44 @@ export function DeviceDetailClient({
       setError(`Could not ${isActive ? 'deactivate' : 'activate'} device.`);
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleRecordLifecycle(e: React.FormEvent) {
+    e.preventDefault();
+    setLifecycleBusy(true);
+    setError('');
+    setSuccess('');
+    try {
+      const payload: Record<string, any> = {
+        eventType: lifecycleType,
+        notes: lifecycleNotes.trim() || undefined,
+      };
+      if (lifecycleType === 'replaced') {
+        if (!replacementMeterId.trim()) {
+          throw new Error('Enter the replacement meter ID.');
+        }
+        payload.newMeterId = replacementMeterId.trim();
+      }
+      const res = await adminProxyFetch(
+        `/api/admin/devices/${device.id ?? device.meterId}/lifecycle`,
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.message || 'Could not record lifecycle event');
+      }
+      setSuccess(`Recorded '${lifecycleType}' lifecycle event.`);
+      setLifecycleNotes('');
+      setReplacementMeterId('');
+      router.refresh();
+    } catch (err: any) {
+      setError(err?.message ?? 'Lifecycle update failed.');
+    } finally {
+      setLifecycleBusy(false);
     }
   }
 
@@ -184,6 +217,21 @@ export function DeviceDetailClient({
                 <dt>Firmware</dt>
                 <dd className="text-muted-sm">{device.firmwareVersion ?? '—'}</dd>
               </div>
+              <div className="detail-field-row">
+                <dt>Lifecycle State</dt>
+                <dd>
+                  <span className="status-badge status-info" style={{ textTransform: 'capitalize' }}>
+                    {device.lifecycleState ?? 'active'}
+                  </span>
+                </dd>
+              </div>
+              <div className="detail-field-row">
+                <dt>Model / Calibrated</dt>
+                <dd className="text-muted-sm" suppressHydrationWarning>
+                  {device.hardwareModel ?? '—'} &middot;{' '}
+                  {device.lastCalibratedAt ? new Date(device.lastCalibratedAt).toLocaleDateString() : 'Uncalibrated'}
+                </dd>
+              </div>
             </dl>
 
             <div style={{ marginTop: 20 }}>
@@ -205,7 +253,7 @@ export function DeviceDetailClient({
               <div className="sensor-value-box">
                 <span className="sensor-val-label">Flow Rate</span>
                 <span className="sensor-val-number">
-                  {device.latestReading?.flowLitersPerMin ?? device.flowLitersPerMin ?? '—'}
+                  {device.latestReading?.flowRateLpm ?? device.flowRateLpm ?? device.latestReading?.flowLitersPerMin ?? device.flowLitersPerMin ?? '—'}
                 </span>
                 <span className="sensor-val-unit">L/min</span>
               </div>
@@ -219,13 +267,107 @@ export function DeviceDetailClient({
               <div className="sensor-value-box">
                 <span className="sensor-val-label">Monthly Usage</span>
                 <span className="sensor-val-number">
-                  {device.monthlyUsageLiters != null
-                    ? Number(device.monthlyUsageLiters).toLocaleString()
+                  {(device.monthlyUsageLiters ?? device.latestReading?.totalUsageLiters) != null
+                    ? Number(device.monthlyUsageLiters ?? device.latestReading?.totalUsageLiters).toLocaleString()
                     : '—'}
                 </span>
                 <span className="sensor-val-unit">L</span>
               </div>
+              <div className="sensor-value-box">
+                <span className="sensor-val-label">pH Level</span>
+                <span className="sensor-val-number">
+                  {device.latestReading?.ph != null ? Number(device.latestReading.ph).toFixed(2) : '—'}
+                </span>
+                <span className="sensor-val-unit">pH</span>
+              </div>
+              <div className="sensor-value-box">
+                <span className="sensor-val-label">Conductivity</span>
+                <span className="sensor-val-number">
+                  {device.latestReading?.conductivityUsCm != null ? Math.round(Number(device.latestReading.conductivityUsCm)) : '—'}
+                </span>
+                <span className="sensor-val-unit">uS/cm</span>
+              </div>
+              <div className="sensor-value-box">
+                <span className="sensor-val-label">Residual Cl₂</span>
+                <span className="sensor-val-number">
+                  {device.latestReading?.residualChlorineMgL != null ? Number(device.latestReading.residualChlorineMgL).toFixed(2) : '—'}
+                </span>
+                <span className="sensor-val-unit">mg/L</span>
+              </div>
+              <div className="sensor-value-box">
+                <span className="sensor-val-label">Temperature</span>
+                <span className="sensor-val-number">
+                  {device.latestReading?.temperatureC != null ? Number(device.latestReading.temperatureC).toFixed(1) : '—'}
+                </span>
+                <span className="sensor-val-unit">°C</span>
+              </div>
             </div>
+          </div>
+
+          {/* Meter Lifecycle & Maintenance History */}
+          <div className="detail-card">
+            <h3 className="detail-card-subtitle">Lifecycle & Maintenance History</h3>
+            <form onSubmit={handleRecordLifecycle} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+              <select
+                className="form-select"
+                value={lifecycleType}
+                onChange={(e) => setLifecycleType(e.target.value as any)}
+                aria-label="Lifecycle event type"
+              >
+                <option value="calibrated">Calibrated</option>
+                <option value="fault">Report Fault</option>
+                <option value="repaired">Repaired</option>
+                <option value="replaced">Replace Meter (Rollover)</option>
+                <option value="decommissioned">Decommission</option>
+              </select>
+              {lifecycleType === 'replaced' && (
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Replacement Meter ID (e.g. ESP32-099)"
+                  value={replacementMeterId}
+                  onChange={(e) => setReplacementMeterId(e.target.value)}
+                />
+              )}
+              <input
+                type="text"
+                className="form-input"
+                placeholder="Notes (optional)..."
+                value={lifecycleNotes}
+                onChange={(e) => setLifecycleNotes(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="btn-primary-blue"
+                disabled={lifecycleBusy}
+              >
+                {lifecycleBusy ? 'Saving...' : 'Record Lifecycle Event'}
+              </button>
+            </form>
+
+            {(!device.lifecycleEvents || device.lifecycleEvents.length === 0) ? (
+              <p className="text-muted-sm">No lifecycle events recorded yet.</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 240, overflowY: 'auto' }}>
+                {device.lifecycleEvents.map((ev: any) => (
+                  <div key={ev.id} style={{ borderLeft: '3px solid #1e6b52', paddingLeft: 10, fontSize: '0.8rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
+                      <span style={{ textTransform: 'capitalize' }}>{ev.eventType}</span>
+                      <span className="text-muted-sm" suppressHydrationWarning>
+                        {ev.occurredAt ? new Date(ev.occurredAt).toLocaleDateString() : '—'}
+                      </span>
+                    </div>
+                    {ev.notes && <div style={{ color: '#475569' }}>{ev.notes}</div>}
+                    {ev.finalReadingLiters != null && (
+                      <div className="text-muted-sm">
+                        Reading: {Number(ev.finalReadingLiters).toLocaleString()} L
+                        {ev.newMeterId ? ` → Replaced by ${ev.newMeterId}` : ''}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -258,27 +400,35 @@ export function DeviceDetailClient({
                     <th>Time</th>
                     <th>Flow (L/min)</th>
                     <th>Turbidity (NTU)</th>
+                    <th>pH</th>
+                    <th>EC (uS/cm)</th>
+                    <th>Cl₂ (mg/L)</th>
+                    <th>Temp (°C)</th>
                     <th>Valve</th>
                     <th>Volume (L)</th>
                   </tr>
                 </thead>
                 <tbody>
                   {[...readings]
-                    .sort((a, b) => new Date(b.createdAt ?? b.timestamp).getTime() - new Date(a.createdAt ?? a.timestamp).getTime())
+                    .sort((a, b) => new Date(b.timestamp ?? b.createdAt).getTime() - new Date(a.timestamp ?? a.createdAt).getTime())
                     .slice(0, 15)
                     .map((r, i) => (
                       <tr key={r.id ?? i}>
                         <td className="text-muted-sm" suppressHydrationWarning>
-                          {(r.createdAt ?? r.timestamp) ? new Date(r.createdAt ?? r.timestamp).toLocaleString() : '—'}
+                          {(r.timestamp ?? r.createdAt) ? new Date(r.timestamp ?? r.createdAt).toLocaleString() : '—'}
                         </td>
-                        <td>{r.flowLitersPerMin ?? r.flow ?? '—'}</td>
+                        <td>{r.flowRateLpm ?? r.flowLitersPerMin ?? r.flow ?? '—'}</td>
                         <td>{r.turbidityNtu ?? r.turbidity ?? '—'}</td>
+                        <td>{r.ph != null ? Number(r.ph).toFixed(2) : '—'}</td>
+                        <td>{r.conductivityUsCm != null ? Math.round(Number(r.conductivityUsCm)) : '—'}</td>
+                        <td>{r.residualChlorineMgL != null ? Number(r.residualChlorineMgL).toFixed(2) : '—'}</td>
+                        <td>{r.temperatureC != null ? Number(r.temperatureC).toFixed(1) : '—'}</td>
                         <td>
                           {(r.valveState ?? '').toUpperCase() === 'OPEN'
                             ? <span className="status-badge status-ok" style={{ fontSize: '0.7rem' }}>Open</span>
                             : <span className="status-badge status-muted" style={{ fontSize: '0.7rem' }}>{r.valveState ?? '—'}</span>}
                         </td>
-                        <td>{r.volumeLiters != null ? Number(r.volumeLiters).toFixed(1) : '—'}</td>
+                        <td>{(r.totalUsageLiters ?? r.volumeLiters) != null ? Number(r.totalUsageLiters ?? r.volumeLiters).toFixed(1) : '—'}</td>
                       </tr>
                     ))}
                 </tbody>

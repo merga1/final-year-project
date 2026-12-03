@@ -89,8 +89,14 @@ class _UsageScreenState extends State<UsageScreen> {
         final peak = data.reduce(
             (a, b) => b.usageLiters > a.usageLiters ? b : a);
         final estimatedMonth = avg * 30;
-        final anomalies = avg > 0
-            ? data.where((d) => d.usageLiters > avg * 2).toList()
+        // Compute rolling baseline across active positive-usage days so offline/zero gaps do not skew averages.
+        final activeDays = data.where((d) => d.usageLiters > 0).toList();
+        final activeAvg = activeDays.isNotEmpty
+            ? activeDays.fold<double>(0, (s, d) => s + d.usageLiters) /
+                activeDays.length
+            : 0.0;
+        final anomalies = activeDays.length >= 2 && activeAvg > 0
+            ? activeDays.where((d) => d.usageLiters > activeAvg * 2).toList()
             : <DailyUsage>[];
         final maxUsage = data
             .map((d) => d.usageLiters)

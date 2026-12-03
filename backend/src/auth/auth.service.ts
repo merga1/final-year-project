@@ -1,13 +1,43 @@
-import { Injectable, UnauthorizedException, ConflictException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  UnauthorizedException,
+  ConflictException,
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Optional,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 import { CustomersService } from '../customers/customers.service';
 import { TechniciansService } from '../technicians/technicians.service';
 import { DevicesService } from '../devices/devices.service';
 import { SupportTicketsService } from '../support-tickets/support-tickets.service';
+import { AuditService } from '../audit/audit.service';
+import { RefreshSession } from './refresh-session.entity';
+import { PasswordResetToken } from './password-reset-token.entity';
 import { RegisterMeterRequestDto } from './dto/auth.dto';
+import {
+  JWT_EXPIRES_IN_SECONDS,
+  JWT_REFRESH_EXPIRES_IN_DAYS,
+} from '../config/env';
 
 const INVALID = 'Invalid credentials';
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+
+export interface SessionClientMeta {
+  userAgent?: string;
+  ipAddress?: string;
+}
+
+function sha256(raw: string): string {
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
 
 @Injectable()
 export class AuthService {
@@ -17,21 +47,110 @@ export class AuthService {
     private readonly devicesService: DevicesService,
     private readonly supportTickets: SupportTicketsService,
     private readonly jwtService: JwtService,
+    @InjectRepository(RefreshSession)
+    private readonly refreshRepo: Repository<RefreshSession>,
+    @InjectRepository(PasswordResetToken)
+    private readonly resetRepo: Repository<PasswordResetToken>,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
-  private sign(payload: Record<string, unknown>) {
-    return { accessToken: this.jwtService.sign(payload), user: payload };
+  private async issueSession(
+    userPayload: Record<string, unknown>,
+    meta?: SessionClientMeta,
+  ) {
+    const rawRefreshToken = crypto.randomBytes(48).toString('hex');
+    const expiresAt = new Date(
+      Date.now() + JWT_REFRESH_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000,
+    );
+
+    const session = await this.refreshRepo.save(
+      this.refreshRepo.create({
+        userId: String(userPayload.sub),
+        role: String(userPayload.role || 'customer'),
+        tokenHash: sha256(rawRefreshToken),
+        userAgent: meta?.userAgent?.slice(0, 255) || null,
+        ipAddress: meta?.ipAddress?.slice(0, 64) || null,
+        expiresAt,
+        revokedAt: null,
+      }),
+    );
+
+    const accessToken = this.jwtService.sign({
+      ...userPayload,
+      sid: session.id,
+    });
+
+    return {
+      accessToken,
+      refreshToken: rawRefreshToken,
+      expiresIn: JWT_EXPIRES_IN_SECONDS,
+      user: userPayload,
+    };
+  }
+
+  private assertNotLocked(lockedUntil?: Date | null) {
+    if (lockedUntil && new Date(lockedUntil).getTime() > Date.now()) {
+      throw new HttpException(
+        'Account temporarily locked due to repeated failed login attempts. Try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private async recordFailedAttempt(
+    kind: 'customer' | 'technician',
+    id: string,
+    currentFailures: number,
+  ) {
+    const nextCount = (currentFailures || 0) + 1;
+    const lockedUntil =
+      nextCount >= MAX_FAILED_LOGIN_ATTEMPTS
+        ? new Date(Date.now() + LOCKOUT_DURATION_MS)
+        : null;
+    if (kind === 'customer') {
+      await this.customersService.updateLockoutState(id, nextCount, lockedUntil);
+    } else {
+      await this.techniciansService.updateLockoutState(id, nextCount, lockedUntil);
+    }
+    await this.audit?.record({
+      actor: `${kind}:${id}`,
+      action: lockedUntil ? 'ACCOUNT_LOCKED' : 'LOGIN_FAILED',
+      category: 'AUTH',
+      targetEntity: id,
+      details: lockedUntil
+        ? `Account locked after ${nextCount} consecutive failed logins`
+        : `Failed login attempt ${nextCount}/${MAX_FAILED_LOGIN_ATTEMPTS}`,
+      status: lockedUntil ? 'WARNING' : 'FAILED',
+    });
   }
 
   /** Customers/admins are looked up first, technicians second. The role comes only from the database. */
-  async login(email: string, password: string, requestedRole?: 'customer' | 'technician') {
-    const customer = await this.customersService.findByEmail(email);
+  async login(
+    email: string,
+    password: string,
+    requestedRole?: 'customer' | 'technician',
+    meta?: SessionClientMeta,
+  ) {
+    const customer = await this.customersService.findByEmailWithAuth(email);
 
     // When the technician portal is selected, resolve the technician account
     // first. Some people exist in both tables, and the portal choice must win.
     if (requestedRole !== 'technician' && customer) {
-      if (!(await bcrypt.compare(password, customer.passwordHash))) throw new UnauthorizedException(INVALID);
-      if (customer.accountStatus === 'suspended') throw new UnauthorizedException('This account is suspended');
+      this.assertNotLocked(customer.lockedUntil);
+      const valid = Boolean(
+        customer.passwordHash && (await bcrypt.compare(password, customer.passwordHash)),
+      );
+      if (!valid) {
+        await this.recordFailedAttempt('customer', customer.id, customer.failedLoginAttempts);
+        throw new UnauthorizedException(INVALID);
+      }
+      if (customer.accountStatus === 'suspended') {
+        throw new UnauthorizedException('This account is suspended');
+      }
+
+      if (customer.failedLoginAttempts > 0 || customer.lockedUntil) {
+        await this.customersService.updateLockoutState(customer.id, 0, null);
+      }
 
       // Legacy pending accounts can sign in; clear the obsolete approval flag.
       if (customer.accountStatus === 'pending') {
@@ -44,18 +163,32 @@ export class AuthService {
 
       const role = customer.role || 'customer';
 
-      // Customers without a meter get limited app screens until an admin assigns one.
-      return this.sign({
-        sub: customer.id,
-        email: customer.email,
-        name: customer.name,
-        role,
-        meterId: customer.meterId ?? null,
+      await this.audit?.record({
+        actor: `${customer.name} (${customer.email})`,
+        action: 'USER_LOGIN',
+        category: 'AUTH',
+        targetEntity: customer.id,
+        details: `Successful ${role} sign-in`,
+        status: 'SUCCESS',
+        ipAddress: meta?.ipAddress,
       });
+
+      return this.issueSession(
+        {
+          sub: customer.id,
+          email: customer.email,
+          name: customer.name,
+          role,
+          meterId: customer.meterId ?? null,
+        },
+        meta,
+      );
     }
 
-    const technician = await this.techniciansService.findByEmail(email);
+    const technician = await this.techniciansService.findByEmailWithAuth(email);
     if (technician) {
+      this.assertNotLocked(technician.lockedUntil);
+
       if (!technician.passwordHash) {
         throw new UnauthorizedException(
           'This technician account has no password yet. Ask an administrator to set one.',
@@ -67,7 +200,16 @@ export class AuthService {
         );
       }
       if (!(await bcrypt.compare(password, technician.passwordHash))) {
+        await this.recordFailedAttempt(
+          'technician',
+          technician.id,
+          technician.failedLoginAttempts,
+        );
         throw new UnauthorizedException(INVALID);
+      }
+
+      if (technician.failedLoginAttempts > 0 || technician.lockedUntil) {
+        await this.techniciansService.updateLockoutState(technician.id, 0, null);
       }
 
       if (requestedRole && requestedRole !== 'technician') {
@@ -76,14 +218,27 @@ export class AuthService {
         );
       }
 
-      return this.sign({
-        sub: technician.id,
-        technicianId: technician.id,
-        email: technician.email,
-        name: technician.name,
-        role: 'technician',
-        mustChangePassword: technician.mustChangePassword ?? false,
+      await this.audit?.record({
+        actor: `${technician.name} (${technician.email})`,
+        action: 'USER_LOGIN',
+        category: 'AUTH',
+        targetEntity: technician.id,
+        details: 'Successful technician sign-in',
+        status: 'SUCCESS',
+        ipAddress: meta?.ipAddress,
       });
+
+      return this.issueSession(
+        {
+          sub: technician.id,
+          technicianId: technician.id,
+          email: technician.email,
+          name: technician.name,
+          role: 'technician',
+          mustChangePassword: technician.mustChangePassword ?? false,
+        },
+        meta,
+      );
     }
 
     if (requestedRole === 'technician' && customer) {
@@ -95,7 +250,98 @@ export class AuthService {
     throw new UnauthorizedException(INVALID);
   }
 
-  async register(name: string, email: string, password: string, meterId?: string, address?: string) {
+  async refresh(rawRefreshToken: string, meta?: SessionClientMeta) {
+    if (!rawRefreshToken?.trim()) {
+      throw new UnauthorizedException('Missing refresh token');
+    }
+
+    const session = await this.refreshRepo.findOneBy({
+      tokenHash: sha256(rawRefreshToken.trim()),
+    });
+    if (!session) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+
+    // Reuse detection: if an already-revoked refresh token is presented, revoke all user sessions.
+    if (session.revokedAt) {
+      await this.revokeAllSessions(session.userId, session.role);
+      throw new UnauthorizedException('Refresh token has been revoked');
+    }
+
+    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      throw new UnauthorizedException('Refresh token expired');
+    }
+
+    let userPayload: Record<string, unknown>;
+    if (session.role === 'technician') {
+      const tech = await this.techniciansService.findOne(session.userId).catch(() => null);
+      if (!tech || tech.accountStatus !== 'active') {
+        await this.revokeAllSessions(session.userId, session.role);
+        throw new UnauthorizedException('Technician account is not active');
+      }
+      userPayload = {
+        sub: tech.id,
+        technicianId: tech.id,
+        email: tech.email,
+        name: tech.name,
+        role: 'technician',
+        mustChangePassword: tech.mustChangePassword ?? false,
+      };
+    } else {
+      const customer = await this.customersService.findOne(session.userId).catch(() => null);
+      if (!customer || customer.accountStatus === 'suspended') {
+        await this.revokeAllSessions(session.userId, session.role);
+        throw new UnauthorizedException('Account is suspended or unavailable');
+      }
+      userPayload = {
+        sub: customer.id,
+        email: customer.email,
+        name: customer.name,
+        role: customer.role || session.role || 'customer',
+        meterId: customer.meterId ?? null,
+      };
+    }
+
+    await this.refreshRepo.update(session.id, { revokedAt: new Date() });
+    return this.issueSession(userPayload, meta);
+  }
+
+  async logout(sid?: string, rawRefreshToken?: string) {
+    const now = new Date();
+    if (sid) {
+      await this.refreshRepo.update({ id: sid, revokedAt: IsNull() }, { revokedAt: now });
+    }
+    if (rawRefreshToken?.trim()) {
+      await this.refreshRepo.update(
+        { tokenHash: sha256(rawRefreshToken.trim()), revokedAt: IsNull() },
+        { revokedAt: now },
+      );
+    }
+    return { success: true };
+  }
+
+  async revokeAllSessions(userId: string, role?: string) {
+    const criteria: any = { userId, revokedAt: IsNull() };
+    if (role) criteria.role = role;
+    await this.refreshRepo.update(criteria, { revokedAt: new Date() });
+    return { success: true };
+  }
+
+  async isSessionActive(sid: string, userId: string): Promise<boolean> {
+    const session = await this.refreshRepo.findOneBy({ id: sid, userId });
+    if (!session) return false;
+    if (session.revokedAt) return false;
+    return new Date(session.expiresAt).getTime() > Date.now();
+  }
+
+  async register(
+    name: string,
+    email: string,
+    password: string,
+    meterId?: string,
+    address?: string,
+    meta?: SessionClientMeta,
+  ) {
     const normalizedEmail = email.trim().toLowerCase();
     if (
       (await this.customersService.findByEmail(normalizedEmail)) ||
@@ -104,8 +350,6 @@ export class AuthService {
       throw new ConflictException('Email already registered');
     }
 
-    // New self-registrations start without a meter. Admins link a meter later.
-    // Optional meterId is still accepted for legacy clients / admin-assisted signup.
     const normalizedMeterId = meterId?.trim() || undefined;
     if (normalizedMeterId) {
       const device = await this.devicesService.findByMeterId(normalizedMeterId);
@@ -132,43 +376,119 @@ export class AuthService {
       await this.devicesService.updateByMeterId(normalizedMeterId, { customerId: customer.id });
     }
 
-    return this.sign({
-      sub: customer.id,
-      email: customer.email,
-      name: customer.name,
-      role: 'customer',
-      meterId: customer.meterId ?? null,
-    });
+    return this.issueSession(
+      {
+        sub: customer.id,
+        email: customer.email,
+        name: customer.name,
+        role: 'customer',
+        meterId: customer.meterId ?? null,
+      },
+      meta,
+    );
   }
 
   /**
    * Legacy signup endpoint kept for older app builds.
    * Creates an active account only — meter requests are created after login from Support.
    */
-  async registerMeterRequest(dto: RegisterMeterRequestDto) {
-    return this.register(dto.name, dto.email, dto.password, undefined, dto.address.trim());
+  async registerMeterRequest(dto: RegisterMeterRequestDto, meta?: SessionClientMeta) {
+    return this.register(dto.name, dto.email, dto.password, undefined, dto.address.trim(), meta);
   }
 
-  async changePassword(userId: string, oldPass: string, newPass: string) {
-    const customer = await this.customersService.findOne(userId).catch(() => null);
-    const technician = customer ? null : await this.techniciansService.findOne(userId).catch(() => null);
-    const user = customer ?? technician;
+  async changePassword(userId: string, role: string, oldPass: string, newPass: string) {
+    const isTechnician = role === 'technician';
+    const user = isTechnician
+      ? await this.techniciansService.findOneWithAuth(userId)
+      : await this.customersService.findOneWithAuth(userId);
+
     if (!user?.passwordHash) throw new UnauthorizedException('Account not found');
     if (!(await bcrypt.compare(oldPass, user.passwordHash))) {
       throw new UnauthorizedException('Incorrect current password');
     }
 
     const passwordHash = await bcrypt.hash(newPass, 10);
-    if (customer) await this.customersService.updatePasswordHash(userId, passwordHash);
-    else await this.techniciansService.updatePassword(userId, passwordHash);
+    if (isTechnician) {
+      await this.techniciansService.updatePassword(userId, passwordHash);
+    } else {
+      await this.customersService.updatePasswordHash(userId, passwordHash);
+    }
+
+    // Revoke all refresh/access sessions so compromised sessions cannot persist after password change.
+    await this.revokeAllSessions(userId);
+    await this.audit?.record({
+      actor: `${role}:${userId}`,
+      action: 'PASSWORD_CHANGED',
+      category: 'SECURITY',
+      targetEntity: userId,
+      details: `User updated password and revoked active sessions`,
+      status: 'SUCCESS',
+    });
     return { success: true, message: 'Password updated successfully' };
   }
 
   /**
-   * Always returns the same response so account existence is not revealed.
-   * A production system would email/SMS a reset token here (not implemented).
+   * Creates a single-use hashed reset token with 30-min expiry without disclosing whether the email exists.
+   * Outbound email/SMS dispatch attaches in Phase 2 NotificationDispatcher.
    */
-  async forgotPassword(_email: string) {
-    return { success: true, message: 'If the account exists, reset instructions will be sent shortly.' };
+  async forgotPassword(email: string) {
+    const normalized = email?.trim().toLowerCase();
+    if (normalized) {
+      const customer = await this.customersService.findByEmailWithAuth(normalized);
+      const technician = customer ? null : await this.techniciansService.findByEmailWithAuth(normalized);
+      const account = customer ?? technician;
+      const role = customer ? (customer.role || 'customer') : technician ? 'technician' : null;
+
+      if (account && role && account.accountStatus !== 'suspended') {
+        const rawToken = crypto.randomBytes(32).toString('hex');
+        await this.resetRepo.save(
+          this.resetRepo.create({
+            userId: account.id,
+            role,
+            tokenHash: sha256(rawToken),
+            expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+            usedAt: null,
+          }),
+        );
+      }
+    }
+
+    return {
+      success: true,
+      message: 'If the account exists, reset instructions will be sent shortly.',
+    };
+  }
+
+  async resetPassword(token: string, newPassword: string) {
+    const record = await this.resetRepo.findOneBy({
+      tokenHash: sha256(token.trim()),
+    });
+
+    if (
+      !record ||
+      record.usedAt ||
+      new Date(record.expiresAt).getTime() <= Date.now()
+    ) {
+      throw new BadRequestException('Reset token is invalid or expired');
+    }
+
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    if (record.role === 'technician') {
+      await this.techniciansService.updatePassword(record.userId, passwordHash);
+    } else {
+      await this.customersService.updatePasswordHash(record.userId, passwordHash);
+    }
+
+    await this.resetRepo.update(record.id, { usedAt: new Date() });
+    await this.revokeAllSessions(record.userId);
+    await this.audit?.record({
+      actor: `${record.role}:${record.userId}`,
+      action: 'PASSWORD_RESET_COMPLETED',
+      category: 'SECURITY',
+      targetEntity: record.userId,
+      details: 'Password reset via token and active sessions revoked',
+      status: 'SUCCESS',
+    });
+    return { success: true, message: 'Password has been reset successfully' };
   }
 }

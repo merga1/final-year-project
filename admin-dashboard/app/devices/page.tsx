@@ -41,14 +41,14 @@ export default async function DevicesPage() {
 
     return (
       <AdminShell currentPath="/devices" title="Devices">
-        <DevicesClient devices={enriched} token={token} />
+        <DevicesClient devices={enriched} />
       </AdminShell>
     );
   } catch (e: any) {
     if (e.message === 'UNAUTHORIZED' || e.message?.includes('401')) redirect('/login');
     return (
       <AdminShell currentPath="/devices" title="Devices">
-        <DevicesClient devices={[]} token={token} />
+        <DevicesClient devices={[]} />
       </AdminShell>
     );
   }

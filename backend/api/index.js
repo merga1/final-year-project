@@ -1,6 +1,5 @@
 'use strict';
-// Vercel serverless entry point. Requires a PostgreSQL DATABASE_URL
-// (the local SQLite file does not persist on serverless platforms).
+// Vercel serverless entry point. Requires DATABASE_URL (or POSTGRES_URL) and JWT_SECRET in env.
 require('dotenv').config();
 require('reflect-metadata');
 
@@ -9,14 +8,11 @@ try {
   require('pg');
 } catch (_) {}
 
-const DEFAULT_SUPABASE_URL =
-  'postgresql://postgres.qgjnfvpnjavztraelynf:14383814Bm.@aws-0-eu-west-1.pooler.supabase.com:5432/postgres';
-
 if (!process.env.DATABASE_URL && !process.env.POSTGRES_URL) {
-  process.env.DATABASE_URL = DEFAULT_SUPABASE_URL;
+  throw new Error('DATABASE_URL or POSTGRES_URL environment variable is required.');
 }
 if (!process.env.JWT_SECRET) {
-  process.env.JWT_SECRET = 'smart-water-production-jwt-secret-vercel-2026';
+  throw new Error('JWT_SECRET environment variable is required.');
 }
 
 const express = require('express');
@@ -31,6 +27,7 @@ async function bootstrap() {
 
   const app = await NestFactory.create(AppModule, new ExpressAdapter(server), {
     logger: ['error', 'warn'],
+    rawBody: true,
   });
   configureApp(app);
   await app.init();
@@ -47,17 +44,15 @@ module.exports = async function handler(req, res) {
     await appReady;
     server(req, res);
   } catch (err) {
-    console.error('Vercel serverless bootstrap failed:', err);
+    console.error('Vercel serverless bootstrap failed:', err.message);
     if (!res.headersSent) {
       res.statusCode = 500;
       res.setHeader('Content-Type', 'application/json');
       res.end(
         JSON.stringify({
           error: 'Backend initialization failed',
-          message: err.message,
         }),
       );
     }
   }
 };
-

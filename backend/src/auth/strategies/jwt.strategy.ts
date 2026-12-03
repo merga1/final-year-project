@@ -1,12 +1,18 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { getJwtSecret } from '../../config/env';
 import { CustomersService } from '../../customers/customers.service';
+import { TechniciansService } from '../../technicians/technicians.service';
+import { AuthService } from '../auth.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
-  constructor(private readonly customers: CustomersService) {
+  constructor(
+    private readonly customers: CustomersService,
+    private readonly technicians: TechniciansService,
+    private readonly authService: AuthService,
+  ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,
@@ -15,32 +21,57 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: any) {
-    const role = payload.role || 'customer';
+    if (!payload?.sub) {
+      throw new UnauthorizedException('Invalid authentication token');
+    }
 
-    // Refresh customer meterId from the database so assigning a meter after
-    // login unlocks home/usage/valve without forcing a re-login.
-    if (role !== 'technician' && role !== 'admin' && payload.sub) {
-      try {
-        const customer = await this.customers.findOne(payload.sub);
-        return {
-          sub: customer.id,
-          email: customer.email,
-          name: customer.name,
-          role: customer.role || 'customer',
-          meterId: customer.meterId ?? null,
-        };
-      } catch {
-        // Fall back to the token payload if the customer row is missing.
+    const role = payload.role;
+    if (!role) {
+      throw new UnauthorizedException('Missing role claim');
+    }
+
+    if (payload.sid) {
+      const active = await this.authService.isSessionActive(payload.sid, payload.sub);
+      if (!active) {
+        throw new UnauthorizedException('Session has been revoked or expired');
       }
     }
 
+    if (role === 'technician') {
+      const techId = payload.technicianId ?? payload.sub;
+      const technician = await this.technicians.findOne(techId).catch(() => null);
+      if (!technician || technician.accountStatus !== 'active') {
+        throw new UnauthorizedException('Technician account is not active');
+      }
+
+      return {
+        sub: technician.id,
+        technicianId: technician.id,
+        email: technician.email,
+        name: technician.name,
+        role: 'technician',
+        mustChangePassword: technician.mustChangePassword ?? false,
+        sid: payload.sid ?? null,
+      };
+    }
+
+    const customer = await this.customers.findOne(payload.sub).catch(() => null);
+    if (!customer || customer.accountStatus === 'suspended') {
+      throw new UnauthorizedException('Account is suspended or unavailable');
+    }
+
+    const dbRole = customer.role || 'customer';
+    if (role !== dbRole) {
+      throw new UnauthorizedException('Account role mismatch');
+    }
+
     return {
-      sub: payload.sub,
-      email: payload.email,
-      name: payload.name,
-      role,
-      meterId: payload.meterId ?? null,
-      technicianId: payload.technicianId,
+      sub: customer.id,
+      email: customer.email,
+      name: customer.name,
+      role: dbRole,
+      meterId: customer.meterId ?? null,
+      sid: payload.sid ?? null,
     };
   }
 }

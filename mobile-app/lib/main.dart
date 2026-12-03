@@ -152,6 +152,7 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _index = 0;
+  int _unreadNotifications = 0;
   String _userEmail = '';
   String _userName = '';
   String _meterId = '';
@@ -166,6 +167,13 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _loadUser();
+  }
+
+  Future<void> _refreshUnreadCount() async {
+    try {
+      final result = await widget.repo.fetchNotificationResult();
+      if (mounted) setState(() => _unreadNotifications = result.unread);
+    } catch (_) {}
   }
 
   Future<void> _loadUser() async {
@@ -189,6 +197,7 @@ class _MainShellState extends State<MainShell> {
           return;
         }
       }
+      await _refreshUnreadCount();
       if (mounted) {
         setState(() {
           _userEmail = stored['email'] ?? '';
@@ -323,14 +332,19 @@ class _MainShellState extends State<MainShell> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.notifications_none_rounded),
-            onPressed: () {
-              Navigator.push(
+            icon: Badge.count(
+              count: _unreadNotifications,
+              isLabelVisible: _unreadNotifications > 0,
+              child: const Icon(Icons.notifications_none_rounded),
+            ),
+            onPressed: () async {
+              await Navigator.push(
                 context,
                 MaterialPageRoute(
                   builder: (_) => NotificationsScreen(repo: widget.repo),
                 ),
               );
+              _refreshUnreadCount();
             },
           ),
         ],
@@ -345,7 +359,10 @@ class _MainShellState extends State<MainShell> {
         backgroundColor: Colors.white,
         elevation: 4,
         indicatorColor: const Color(0xFFE0F2FE),
-        onDestinationSelected: (i) => setState(() => _index = i),
+        onDestinationSelected: (i) {
+          setState(() => _index = i);
+          _refreshUnreadCount();
+        },
         destinations: destinations,
       ),
     );

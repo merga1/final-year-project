@@ -57,19 +57,33 @@ class ApiClient {
     }, path);
   }
 
-  Future<dynamic> post(String path, Map<String, dynamic> body) async {
+  Future<dynamic> post(
+    String path,
+    Map<String, dynamic> body, {
+    String? idempotencyKey,
+  }) async {
     return _executeWithFallback((baseUrl) {
       final uri = Uri.parse('$baseUrl$path');
-      return http.post(uri, headers: _headers, body: jsonEncode(body));
+      return http.post(uri, headers: _headersWith(idempotencyKey), body: jsonEncode(body));
     }, path);
   }
 
-  Future<dynamic> patch(String path, Map<String, dynamic> body) async {
+  Future<dynamic> patch(
+    String path,
+    Map<String, dynamic> body, {
+    String? idempotencyKey,
+  }) async {
     return _executeWithFallback((baseUrl) {
       final uri = Uri.parse('$baseUrl$path');
-      return http.patch(uri, headers: _headers, body: jsonEncode(body));
+      return http.patch(uri, headers: _headersWith(idempotencyKey), body: jsonEncode(body));
     }, path);
   }
+
+  Map<String, String> _headersWith(String? idempotencyKey) => {
+        ..._headers,
+        if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+          'Idempotency-Key': idempotencyKey.trim(),
+      };
 
   void _checkStatus(http.Response res, String path) {
     if (res.statusCode < 200 || res.statusCode >= 300) {

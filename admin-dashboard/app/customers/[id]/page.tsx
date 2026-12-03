@@ -19,7 +19,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
 
     return (
       <AdminShell currentPath="/customers" title="Customer Detail">
-        <CustomerDetailClient customer={customer} devices={devices} token={token} />
+        <CustomerDetailClient customer={customer} devices={devices} />
       </AdminShell>
     );
   } catch (e: any) {

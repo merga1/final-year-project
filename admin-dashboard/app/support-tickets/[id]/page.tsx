@@ -51,7 +51,6 @@ export default async function TicketDetailPage({ params }: { params: Promise<{ i
           customer={customer}
           technicians={technicians}
           devices={devices ?? []}
-          token={token}
         />
       </AdminShell>
     );

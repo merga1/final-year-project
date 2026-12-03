@@ -299,10 +299,10 @@ class _BillsScreenState extends State<BillsScreen> {
                     _buildBillRow('Due date', _formatDate(current.dueDate)),
                     const Divider(height: 20, color: Color(0xFFF1F5F9)),
                     _buildBillRow('Water used',
-                        '${current.usageLiters.toStringAsFixed(2)} L'),
+                        '${current.usageLiters.toStringAsFixed(2)} L${current.isEstimated ? ' (Est.)' : ''}'),
                     const Divider(height: 20, color: Color(0xFFF1F5F9)),
                     _buildBillRow(
-                        'Rate', 'ETB ${current.rate.toStringAsFixed(2)}/L'),
+                        'Rate', 'ETB ${current.rate.toStringAsFixed(2)} / 100L'),
                     if (unpaid.length > 1) ...[
                       const Divider(height: 20, color: Color(0xFFF1F5F9)),
                       _buildBillRow('Unpaid bills', '${unpaid.length} months'),
