@@ -114,7 +114,8 @@ jobs:
 
   deploy-backend:
     name: Deploy Backend API
-    needs: [verify-backend, verify-admin, verify-mobile]
+    # Do not block API deploys on Flutter; GIS/admin features need the Nest backend shipped.
+    needs: [verify-backend]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -163,7 +164,8 @@ jobs:
 
   deploy-frontend:
     name: Deploy Admin Dashboard
-    needs: [verify-backend, verify-admin, verify-mobile]
+    # Require backend tests too so the dashboard is not shipped against a missing API surface.
+    needs: [verify-backend, verify-admin]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:

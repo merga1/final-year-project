@@ -36,9 +36,13 @@ export default async function GisPage() {
     );
   } catch (e: any) {
     if (e.message === 'UNAUTHORIZED') redirect('/login');
+    const message = String(e?.message ?? 'Failed to load GIS data');
+    const hint = /404|API error 404/i.test(message)
+      ? 'The live backend does not yet expose /api/admin/gis/overview. Redeploy the backend API, then refresh this page.'
+      : message;
     return (
       <AdminShell currentPath="/gis" title="GIS Map">
-        <GisClient initialData={EMPTY_GIS} />
+        <GisClient initialData={EMPTY_GIS} initialError={hint} />
       </AdminShell>
     );
   }

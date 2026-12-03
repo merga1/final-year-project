@@ -57,7 +57,13 @@ export interface GisOverviewData {
   leaks?: GisLeakMarker[];
 }
 
-export function GisClient({ initialData }: { initialData: GisOverviewData }) {
+export function GisClient({
+  initialData,
+  initialError = '',
+}: {
+  initialData: GisOverviewData;
+  initialError?: string;
+}) {
   const [data, setData] = useState<GisOverviewData>(initialData);
   const [zone, setZone] = useState('all');
   const [connectivity, setConnectivity] = useState('ALL');
@@ -72,7 +78,7 @@ export function GisClient({ initialData }: { initialData: GisOverviewData }) {
   const [showLeaks, setShowLeaks] = useState(true);
   const [selected, setSelected] = useState<SelectedGisFeature>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(initialError);
 
   const refreshMap = useCallback(
     async (nextZone = zone, nextConn = connectivity, nextOnlyAlerts = onlyAlerts) => {
@@ -85,7 +91,14 @@ export function GisClient({ initialData }: { initialData: GisOverviewData }) {
         if (nextOnlyAlerts) qs.set('onlyAlerts', 'true');
         const suffix = qs.toString() ? `?${qs.toString()}` : '';
         const res = await adminProxyFetch(`/api/admin/gis/overview${suffix}`);
-        if (!res.ok) throw new Error('Failed to refresh GIS data');
+        if (!res.ok) {
+          if (res.status === 404) {
+            throw new Error(
+              'GIS API not found on the live backend (404). Redeploy backend so /api/admin/gis/overview is available.',
+            );
+          }
+          throw new Error(`Failed to refresh GIS data (${res.status})`);
+        }
         const nextData = await res.json();
         setData(nextData);
       } catch (err: any) {
