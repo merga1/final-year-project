@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Optional, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsNotEmpty, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsNotEmpty, IsOptional, IsString, Matches, ValidateIf } from 'class-validator';
 import { NotificationsService } from './notifications.service';
 import { NotificationDispatcherService } from './notification-dispatcher.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -13,8 +13,21 @@ export class UpdateNotificationPreferencesDto {
   @IsOptional() @IsBoolean() pushEnabled?: boolean;
   @IsOptional() @IsBoolean() smsEnabled?: boolean;
   @IsOptional() @IsBoolean() emailEnabled?: boolean;
-  @IsOptional() @IsString() quietHoursStart?: string | null;
-  @IsOptional() @IsString() quietHoursEnd?: string | null;
+  @IsOptional()
+  @ValidateIf((_, v) => v != null && v !== '')
+  @IsString()
+  @Matches(/^([01]\d|2[0-3]):([0-5]\d)$/, {
+    message: 'quietHoursStart must use HH:MM 24-hour format',
+  })
+  quietHoursStart?: string | null;
+
+  @IsOptional()
+  @ValidateIf((_, v) => v != null && v !== '')
+  @IsString()
+  @Matches(/^([01]\d|2[0-3]):([0-5]\d)$/, {
+    message: 'quietHoursEnd must use HH:MM 24-hour format',
+  })
+  quietHoursEnd?: string | null;
   @IsOptional() @IsString() devicePushToken?: string | null;
 }
 

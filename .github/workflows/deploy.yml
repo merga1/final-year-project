@@ -114,7 +114,7 @@ jobs:
 
   deploy-backend:
     name: Deploy Backend API
-    needs: [verify-backend]
+    needs: [verify-backend, verify-admin, verify-mobile]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
@@ -163,7 +163,7 @@ jobs:
 
   deploy-frontend:
     name: Deploy Admin Dashboard
-    needs: [verify-admin]
+    needs: [verify-backend, verify-admin, verify-mobile]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:

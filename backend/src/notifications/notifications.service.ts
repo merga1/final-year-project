@@ -93,7 +93,8 @@ export class NotificationsService {
       ['quietHoursStart', input.quietHoursStart],
       ['quietHoursEnd', input.quietHoursEnd],
     ] as const) {
-      if (val != null && val !== '' && !/^\d{2}:\d{2}$/.test(val)) {
+      // Require real clock times (00–23 : 00–59), not just digit shape like "25:99".
+      if (val != null && val !== '' && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(val)) {
         throw new BadRequestException(`${label} must use HH:MM 24-hour format`);
       }
     }
