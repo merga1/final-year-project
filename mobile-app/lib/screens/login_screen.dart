@@ -121,7 +121,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   controller: newCtrl,
                   label: 'New password',
                   obscure: obscureNew,
-                  onToggle: () => setDialogState(() => obscureNew = !obscureNew),
+                  onToggle: () =>
+                      setDialogState(() => obscureNew = !obscureNew),
                 ),
                 const SizedBox(height: 12),
                 _dialogField(
@@ -139,7 +140,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     child: Text(
                       dialogError!,
-                      style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13),
+                      style: const TextStyle(
+                          color: Color(0xFFDC2626), fontSize: 13),
                     ),
                   ),
                 ],
@@ -156,8 +158,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 final newPw = newCtrl.text;
                 final confirmPw = confirmCtrl.text;
                 if (newPw.length < 6) {
-                  setDialogState(
-                      () => dialogError = 'New password must be at least 6 characters.');
+                  setDialogState(() => dialogError =
+                      'New password must be at least 6 characters.');
                   return;
                 }
                 if (newPw != confirmPw) {
@@ -165,8 +167,8 @@ class _LoginScreenState extends State<LoginScreen> {
                   return;
                 }
                 if (newPw == oldPw) {
-                  setDialogState(
-                      () => dialogError = 'New password must be different from the current one.');
+                  setDialogState(() => dialogError =
+                      'New password must be different from the current one.');
                   return;
                 }
                 try {
@@ -216,7 +218,9 @@ class _LoginScreenState extends State<LoginScreen> {
         border: const OutlineInputBorder(),
         isDense: true,
         suffixIcon: IconButton(
-          icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+          icon: Icon(obscure
+              ? Icons.visibility_outlined
+              : Icons.visibility_off_outlined),
           onPressed: onToggle,
         ),
       ),
@@ -224,7 +228,8 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _forgotPassword() async {
-    final resetEmailCtrl = TextEditingController(text: _emailController.text.trim());
+    final resetEmailCtrl =
+        TextEditingController(text: _emailController.text.trim());
     final tokenCtrl = TextEditingController();
     final newPassCtrl = TextEditingController();
     final confirmPassCtrl = TextEditingController();
@@ -243,7 +248,8 @@ class _LoginScreenState extends State<LoginScreen> {
           Future<void> sendEmail() async {
             final email = resetEmailCtrl.text.trim();
             if (email.isEmpty || !email.contains('@')) {
-              setDialogState(() => dialogError = 'Enter a valid email address.');
+              setDialogState(
+                  () => dialogError = 'Enter a valid email address.');
               return;
             }
             setDialogState(() {
@@ -274,11 +280,13 @@ class _LoginScreenState extends State<LoginScreen> {
             final confirmPass = confirmPassCtrl.text;
 
             if (token.isEmpty) {
-              setDialogState(() => dialogError = 'Paste the reset token from your email.');
+              setDialogState(
+                  () => dialogError = 'Paste the reset token from your email.');
               return;
             }
             if (newPass.length < 6) {
-              setDialogState(() => dialogError = 'Password must be at least 6 characters.');
+              setDialogState(() =>
+                  dialogError = 'Password must be at least 6 characters.');
               return;
             }
             if (newPass != confirmPass) {
@@ -379,9 +387,12 @@ class _LoginScreenState extends State<LoginScreen> {
                         border: const OutlineInputBorder(),
                         suffixIcon: IconButton(
                           icon: Icon(
-                            obscureNew ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                            obscureNew
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
                           ),
-                          onPressed: () => setDialogState(() => obscureNew = !obscureNew),
+                          onPressed: () =>
+                              setDialogState(() => obscureNew = !obscureNew),
                         ),
                       ),
                     ),
@@ -412,7 +423,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 8),
                     Text(
                       dialogError!,
-                      style: const TextStyle(color: Color(0xFFDC2626), fontSize: 12.5),
+                      style: const TextStyle(
+                          color: Color(0xFFDC2626), fontSize: 12.5),
                     ),
                   ],
                 ],
@@ -424,7 +436,8 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: const Text('Cancel'),
               ),
               FilledButton(
-                onPressed: busy ? null : (stepHasToken ? submitReset : sendEmail),
+                onPressed:
+                    busy ? null : (stepHasToken ? submitReset : sendEmail),
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFF1E6B52),
                 ),
@@ -658,13 +671,15 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       Checkbox(
                         value: _rememberMe,
-                        onChanged: (v) => setState(() => _rememberMe = v ?? true),
+                        onChanged: (v) =>
+                            setState(() => _rememberMe = v ?? true),
                         activeColor: const Color(0xFF0284C7),
                         materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       ),
                       const Text(
                         'Remember me',
-                        style: TextStyle(fontSize: 13, color: Color(0xFF334155)),
+                        style:
+                            TextStyle(fontSize: 13, color: Color(0xFF334155)),
                       ),
                     ],
                   ),
@@ -700,7 +715,8 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       Text(
                         _error!,
-                        style: TextStyle(color: cs.onErrorContainer, fontSize: 13),
+                        style:
+                            TextStyle(color: cs.onErrorContainer, fontSize: 13),
                       ),
                       if (_error!.contains('Connection refused') ||
                           _error!.contains('SocketConnection') ||
@@ -722,7 +738,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                   style: TextStyle(fontSize: 12)),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF0284C7),
-                                side: const BorderSide(color: Color(0xFF0284C7)),
+                                side:
+                                    const BorderSide(color: Color(0xFF0284C7)),
                                 visualDensity: VisualDensity.compact,
                               ),
                             ),
@@ -738,7 +755,8 @@ class _LoginScreenState extends State<LoginScreen> {
                                   style: TextStyle(fontSize: 12)),
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: const Color(0xFF1E6B52),
-                                side: const BorderSide(color: Color(0xFF1E6B52)),
+                                side:
+                                    const BorderSide(color: Color(0xFF1E6B52)),
                                 visualDensity: VisualDensity.compact,
                               ),
                             ),
@@ -827,30 +845,6 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                 ],
-              ),
-
-              const SizedBox(height: 16),
-
-              // Hint for technicians
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.engineering_outlined,
-                        size: 18, color: Color(0xFF1E6B52)),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Technicians: use the credentials provided by your administrator.',
-                        style: TextStyle(fontSize: 12, color: Colors.grey[700]),
-                      ),
-                    ),
-                  ],
-                ),
               ),
 
               const SizedBox(height: 48),

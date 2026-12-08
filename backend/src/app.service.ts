@@ -67,7 +67,7 @@ export class AppService {
     ]);
 
     return {
-      systemStatus: onlineDevices === totalDevices ? 'System Stable' : 'Attention Required',
+      systemStatus: onlineDevices === totalDevices && criticalAlerts === 0 ? 'System Stable' : 'Attention Required',
       stats: {
         totalCustomers,
         totalTechnicians,

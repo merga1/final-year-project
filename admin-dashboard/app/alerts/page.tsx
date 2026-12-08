@@ -50,6 +50,8 @@ export default async function AlertsPage() {
         zone: dev?.zone || a.zone || null,
         customerId: effectiveCustomerId,
         customerName: cust?.name || a.customerName || null,
+        hasDevice: Boolean(dev),
+        isDistributionLeak: a.category === 'distribution_leak',
         linkedTicket: matchingTicket ? {
           id: matchingTicket.id,
           status: matchingTicket.status,

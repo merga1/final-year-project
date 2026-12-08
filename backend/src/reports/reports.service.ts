@@ -60,11 +60,15 @@ export class ReportsService {
       .filter((r) => !r.operationalZone && r.periodType === 'monthly')
       .sort((a, b) => b.periodKey.localeCompare(a.periodKey))[0];
 
+    const openLeaks = leaks.filter((l) => l.status === 'reported' || l.status === 'verified');
+    const openLeakRuleCodes = new Set(openLeaks.map((l) => `LEAK_REPORT_${l.id}`));
     const activeLeakAlerts =
-      alerts.filter((a) =>
-        ['POSSIBLE_LEAK', 'HIGH_USAGE'].includes((a.type ?? '').toUpperCase()),
-      ).length +
-      leaks.filter((l) => l.status === 'reported' || l.status === 'verified').length;
+      alerts.filter(
+        (a) =>
+          ['POSSIBLE_LEAK', 'HIGH_USAGE'].includes((a.type ?? '').toUpperCase()) &&
+          a.category !== 'distribution_leak' &&
+          !(a.ruleCode && openLeakRuleCodes.has(a.ruleCode)),
+      ).length + openLeaks.length;
 
     const openTickets = tickets.filter(
       (t) => !['resolved', 'closed', 'cancelled'].includes((t.status ?? '').toLowerCase()),

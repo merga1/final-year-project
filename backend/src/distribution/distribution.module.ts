@@ -9,6 +9,8 @@ import { PumpMaintenanceLog } from './pump-maintenance-log.entity';
 import { DistributionPipeline } from './distribution-pipeline.entity';
 import { LeakReport } from './leak-report.entity';
 import { Device } from '../devices/device.entity';
+import { AlertsModule } from '../alerts/alerts.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { DistributionService } from './distribution.service';
 import { RoadRoutingService } from './road-routing.service';
 import { DistributionController } from './distribution.controller';
@@ -26,6 +28,8 @@ import { DistributionController } from './distribution.controller';
       LeakReport,
       Device,
     ]),
+    AlertsModule,
+    NotificationsModule,
   ],
   controllers: [DistributionController],
   providers: [DistributionService, RoadRoutingService],

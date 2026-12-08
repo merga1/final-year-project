@@ -19,6 +19,12 @@ import { SupportTicket } from '../src/support-tickets/support-ticket.entity';
 import { AlertsController } from '../src/alerts/alerts.controller';
 import { AlertsService } from '../src/alerts/alerts.service';
 import { Alert } from '../src/alerts/alert.entity';
+import { LeakReport } from '../src/distribution/leak-report.entity';
+import { DistributionPipeline } from '../src/distribution/distribution-pipeline.entity';
+import { ReportsService } from '../src/reports/reports.service';
+import { Bill } from '../src/billing/bill.entity';
+import { Payment } from '../src/payments/payment.entity';
+import { NrwReport } from '../src/nrw/nrw-report.entity';
 import { CustomersService } from '../src/customers/customers.service';
 import { Customer } from '../src/customers/customer.entity';
 import { TechniciansService } from '../src/technicians/technicians.service';
@@ -77,6 +83,15 @@ describe('Ticket, Water Meter Request & Alert Lifecycle Flow Suite', () => {
   const alertRepo = new InMemoryRepository<Alert>({
     defaults: { acknowledged: false, severity: 'warning' },
   });
+  const leakRepo = new InMemoryRepository<LeakReport>({
+    defaults: { status: 'reported', severity: 'medium' },
+  });
+  const pipelineRepo = new InMemoryRepository<DistributionPipeline>({
+    defaults: { status: 'operational', pipelineTier: 'main' },
+  });
+  const billRepo = new InMemoryRepository<Bill>();
+  const paymentRepo = new InMemoryRepository<Payment>();
+  const nrwRepo = new InMemoryRepository<NrwReport>();
   const notifRepo = new InMemoryRepository<Notification>({ defaults: { read: false } });
   const auditRepo = new InMemoryRepository<AuditLog>({ defaults: { status: 'SUCCESS' } });
 
@@ -104,6 +119,7 @@ describe('Ticket, Water Meter Request & Alert Lifecycle Flow Suite', () => {
         AppService,
         SupportTicketsService,
         AlertsService,
+        ReportsService,
         CustomersService,
         TechniciansService,
         DevicesService,
@@ -118,6 +134,11 @@ describe('Ticket, Water Meter Request & Alert Lifecycle Flow Suite', () => {
         { provide: getRepositoryToken(DeviceReading), useValue: readingRepo },
         { provide: getRepositoryToken(SupportTicket), useValue: ticketRepo },
         { provide: getRepositoryToken(Alert), useValue: alertRepo },
+        { provide: getRepositoryToken(LeakReport), useValue: leakRepo },
+        { provide: getRepositoryToken(DistributionPipeline), useValue: pipelineRepo },
+        { provide: getRepositoryToken(Bill), useValue: billRepo },
+        { provide: getRepositoryToken(Payment), useValue: paymentRepo },
+        { provide: getRepositoryToken(NrwReport), useValue: nrwRepo },
         { provide: getRepositoryToken(AuditLog), useValue: auditRepo },
         { provide: NotificationsService, useValue: notificationsStub },
         {
@@ -433,5 +454,63 @@ describe('Ticket, Water Meter Request & Alert Lifecycle Flow Suite', () => {
     const notifs = await notifRepo.find();
     assert.ok(notifs.some((n) => n.userId === 'tech-2' && n.audience === 'technician' && n.relatedId === esc.json.ticket.id));
     assert.ok(notifs.some((n) => n.userId === 'cust-has-meter' && n.audience === 'customer' && n.relatedId === esc.json.ticket.id));
+  });
+
+  it('surfaces open distribution leak reports in /api/admin/alerts without double-counting Overview KPIs and auto-acknowledges on repair', async () => {
+    leakRepo.clear();
+    pipelineRepo.clear();
+    const pipe = await pipelineRepo.save(
+      pipelineRepo.create({
+        id: 'pipe-trunk-1',
+        code: 'PL-BOLE-01',
+        name: 'Bole Trunk',
+        operationalZone: 'Zone A',
+        pathCoordinates: [[9.01, 38.75], [9.02, 38.76]],
+      }),
+    );
+    const leak = await leakRepo.save(
+      leakRepo.create({
+        id: 'leak-bole-1',
+        pipelineId: pipe.id,
+        operationalZone: 'Zone A',
+        latitude: 9.015,
+        longitude: 38.755,
+        severity: 'high',
+        status: 'reported',
+        estimatedLossLitersPerHour: 240,
+        description: 'Visible surface wetness near Bole trunk tee',
+        reportedAt: new Date(),
+      }),
+    );
+
+    // /api/admin/alerts syncs open leak report into alerts list cleanly
+    const alertsRes = await invokeApp(app, '/api/admin/alerts', { method: 'GET', token: adminToken });
+    assert.equal(alertsRes.status, 200);
+    const synced = alertsRes.json.find((a: any) => a.ruleCode === `LEAK_REPORT_${leak.id}`);
+    assert.ok(synced, 'Expected open distribution leak to appear in /api/admin/alerts');
+    assert.equal(synced.severity, 'critical');
+    assert.equal(synced.zone, 'Zone A');
+    assert.equal(synced.meterId, 'PL-BOLE-01');
+    assert.equal(synced.acknowledged, false);
+
+    // Executive KPI activeLeakAlerts must still be 1 (no double-count between leakRepo + synced alert)
+    const reportsService = app.get(ReportsService);
+    const kpis = await reportsService.getExecutiveKpis();
+    assert.equal(kpis.activeLeakAlerts, 1);
+
+    // Escalating the synced distribution leak alert links leak.ticketId too
+    const escLeak = await invokeApp(app, `/api/admin/alerts/${synced.id}/escalate`, {
+      method: 'POST',
+      token: adminToken,
+      body: { technicianId: 'tech-1', autoAcknowledge: false },
+    });
+    assert.equal(escLeak.status, 201);
+    assert.equal((await leakRepo.findOneBy({ id: leak.id }))!.ticketId, escLeak.json.ticket.id);
+
+    // Marking the leak repaired auto-acknowledges the synced alert
+    await leakRepo.update(leak.id, { status: 'repaired', repairedAt: new Date() });
+    const afterRepairRes = await invokeApp(app, '/api/admin/alerts', { method: 'GET', token: adminToken });
+    const syncedAfter = afterRepairRes.json.find((a: any) => a.id === synced.id);
+    assert.equal(syncedAfter.acknowledged, true);
   });
 });

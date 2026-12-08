@@ -5,6 +5,8 @@ import { Alert, AlertType, AlertSeverity } from './alert.entity';
 import { Device } from '../devices/device.entity';
 import { Customer } from '../customers/customer.entity';
 import { SupportTicket } from '../support-tickets/support-ticket.entity';
+import { LeakReport } from '../distribution/leak-report.entity';
+import { DistributionPipeline } from '../distribution/distribution-pipeline.entity';
 import { TechniciansService } from '../technicians/technicians.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AuditService } from '../audit/audit.service';
@@ -26,27 +28,123 @@ export class AlertsService {
     @Optional() @InjectRepository(SupportTicket) private readonly ticketRepo?: Repository<SupportTicket>,
     @Optional() private readonly technicians?: TechniciansService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() @InjectRepository(LeakReport) private readonly leakRepo?: Repository<LeakReport>,
+    @Optional() @InjectRepository(DistributionPipeline) private readonly pipelineRepo?: Repository<DistributionPipeline>,
   ) {}
 
-  async findAll(): Promise<EnrichedAlert[]> {
-    const alerts = await this.repo.find({ order: { createdAt: 'DESC' } });
-    if (!alerts.length || !this.deviceRepo) return alerts;
+  private mapLeakSeverity(sev?: string | null): AlertSeverity {
+    const s = (sev ?? '').toLowerCase();
+    if (s === 'critical' || s === 'high') return 'critical';
+    if (s === 'low') return 'info';
+    return 'warning';
+  }
 
-    const [devices, customers] = await Promise.all([
-      this.deviceRepo.find(),
-      this.customerRepo ? this.customerRepo.find() : Promise.resolve([]),
+  /**
+   * Ensures every open distribution leak report (`reported`/`verified`) has a visible Alert
+   * record and auto-acknowledges synced alerts once a leak is repaired.
+   */
+  async syncOpenLeakAlerts() {
+    if (!this.leakRepo) return;
+    try {
+      const [leaks, existingAlerts, devices, pipelines] = await Promise.all([
+        this.leakRepo.find().catch((): LeakReport[] => []),
+        this.repo.find({ where: { category: 'distribution_leak' } }).catch((): Alert[] => []),
+        this.deviceRepo ? this.deviceRepo.find().catch((): Device[] => []) : Promise.resolve([] as Device[]),
+        this.pipelineRepo ? this.pipelineRepo.find().catch((): DistributionPipeline[] => []) : Promise.resolve([] as DistributionPipeline[]),
+      ]);
+      const alertByRule = new Map<string, Alert>();
+      for (const a of existingAlerts) {
+        if (a.ruleCode) alertByRule.set(a.ruleCode, a);
+      }
+      const devById = new Map(devices.map((d) => [d.id, d]));
+      const devByMeter = new Map(devices.map((d) => [d.meterId, d]));
+      const pipeById = new Map(pipelines.map((p) => [p.id, p]));
+
+      for (const leak of leaks) {
+        const ruleCode = `LEAK_REPORT_${leak.id}`;
+        const existing = alertByRule.get(ruleCode);
+        const isOpen = leak.status === 'reported' || leak.status === 'verified';
+
+        if (isOpen && !existing) {
+          const dev = leak.deviceId
+            ? (devById.get(leak.deviceId) ?? devByMeter.get(leak.deviceId))
+            : undefined;
+          const pipe = leak.pipelineId ? pipeById.get(leak.pipelineId) : undefined;
+          const reasonParts = [
+            leak.operationalZone ? `Zone: ${leak.operationalZone}` : null,
+            pipe ? `Pipeline: ${pipe.name} (${pipe.code})` : null,
+            leak.estimatedLossLitersPerHour != null
+              ? `Est. loss: ${leak.estimatedLossLitersPerHour} L/hr`
+              : null,
+          ].filter(Boolean);
+
+          const saved = await this.repo.save(
+            this.repo.create({
+              deviceId: leak.deviceId || leak.pipelineId || leak.id,
+              meterId: dev?.meterId || pipe?.code || leak.operationalZone || 'DIST-NETWORK',
+              customerId: dev?.customerId ?? null,
+              type: 'POSSIBLE_LEAK',
+              category: 'distribution_leak',
+              ruleCode,
+              message:
+                leak.description?.trim() ||
+                `Distribution pipe leak reported (${leak.operationalZone || pipe?.name || 'Network'})`,
+              detectionReason: reasonParts.length ? reasonParts.join(' · ') : null,
+              severity: this.mapLeakSeverity(leak.severity),
+              acknowledged: false,
+              escalatedTicketId: leak.ticketId ?? null,
+              createdAt: leak.reportedAt ?? leak.createdAt ?? new Date(),
+            }),
+          );
+          alertByRule.set(ruleCode, saved);
+        } else if (!isOpen && existing && !existing.acknowledged) {
+          await this.repo
+            .update(existing.id, {
+              acknowledged: true,
+              acknowledgedBy: 'System (Leak Repaired)',
+              acknowledgedAt: leak.repairedAt ?? new Date(),
+            })
+            .catch(() => null);
+        }
+      }
+    } catch {
+      // Never break alert queries if leak_reports table is absent in isolated tests/migrations.
+    }
+  }
+
+  async findAll(): Promise<EnrichedAlert[]> {
+    await this.syncOpenLeakAlerts();
+    const alerts = await this.repo.find({ order: { createdAt: 'DESC' } });
+    if (!alerts.length) return alerts;
+
+    const [devices, customers, pipelines, leaks] = await Promise.all([
+      this.deviceRepo ? this.deviceRepo.find().catch((): Device[] => []) : Promise.resolve([] as Device[]),
+      this.customerRepo ? this.customerRepo.find().catch((): Customer[] => []) : Promise.resolve([] as Customer[]),
+      this.pipelineRepo ? this.pipelineRepo.find().catch((): DistributionPipeline[] => []) : Promise.resolve([] as DistributionPipeline[]),
+      this.leakRepo ? this.leakRepo.find().catch((): LeakReport[] => []) : Promise.resolve([] as LeakReport[]),
     ]);
     const devByMeter = new Map(devices.map((d) => [d.meterId, d]));
     const devById = new Map(devices.map((d) => [d.id, d]));
     const custById = new Map(customers.map((c) => [c.id, c]));
+    const pipeById = new Map(pipelines.map((p) => [p.id, p]));
+    const pipeByCode = new Map(pipelines.map((p) => [p.code, p]));
+    const leakById = new Map(leaks.map((l) => [l.id, l]));
 
     return alerts.map((a) => {
       const dev = devByMeter.get(a.meterId) ?? devById.get(a.deviceId);
+      const leakId = a.ruleCode?.startsWith('LEAK_REPORT_')
+        ? a.ruleCode.slice('LEAK_REPORT_'.length)
+        : null;
+      const leak = leakId ? leakById.get(leakId) : undefined;
+      const pipe =
+        (leak?.pipelineId ? pipeById.get(leak.pipelineId) : undefined) ??
+        pipeById.get(a.deviceId) ??
+        pipeByCode.get(a.meterId);
       const resolvedCustomerId = a.customerId ?? dev?.customerId ?? null;
       const cust = resolvedCustomerId ? custById.get(resolvedCustomerId) : undefined;
       return {
         ...a,
-        zone: dev?.zone ?? null,
+        zone: dev?.zone ?? pipe?.operationalZone ?? leak?.operationalZone ?? null,
         customerId: resolvedCustomerId,
         customerName: cust?.name ?? null,
       };
@@ -79,7 +177,8 @@ export class AlertsService {
     });
   }
 
-  findUnacknowledged() {
+  async findUnacknowledged() {
+    await this.syncOpenLeakAlerts();
     return this.repo.find({ where: { acknowledged: false }, order: { createdAt: 'DESC' } });
   }
 
@@ -91,11 +190,13 @@ export class AlertsService {
     return this.repo.count();
   }
 
-  countUnacknowledged() {
+  async countUnacknowledged() {
+    await this.syncOpenLeakAlerts();
     return this.repo.countBy({ acknowledged: false });
   }
 
-  countOpenCritical() {
+  async countOpenCritical() {
+    await this.syncOpenLeakAlerts();
     return this.repo.count({ where: { severity: 'critical', acknowledged: false } });
   }
 
@@ -192,7 +293,8 @@ export class AlertsService {
     const ticket = await this.ticketRepo.save(
       this.ticketRepo.create({
         customerId,
-        customerName: cust?.name ?? `Meter ${alert.meterId}`,
+        customerName:
+          cust?.name ?? (dev ? `Meter ${alert.meterId}` : 'Distribution Network'),
         customerAddress: cust?.address,
         deviceId: alert.meterId,
         type: ticketType,
@@ -244,6 +346,11 @@ export class AlertsService {
         ? { acknowledged: true, acknowledgedBy: adminName, acknowledgedAt: now }
         : {}),
     });
+
+    if (this.leakRepo && alert.ruleCode?.startsWith('LEAK_REPORT_')) {
+      const leakId = alert.ruleCode.slice('LEAK_REPORT_'.length);
+      await this.leakRepo.update({ id: leakId }, { ticketId: ticket.id }).catch(() => null);
+    }
 
     await this.audit?.record({
       actor: adminName || 'Admin',

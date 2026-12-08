@@ -128,10 +128,10 @@ export function OverviewContent({
               </span>
               <span className="stat-chip-label">Active NRW</span>
             </div>
-            <div className="stat-chip stat-chip-red">
+            <Link href="/alerts" className="stat-chip stat-chip-red" title="Review active leak & telemetry alerts">
               <span className="stat-chip-val">{executiveKpis.activeLeakAlerts ?? 0}</span>
               <span className="stat-chip-label">Active Leak Alerts</span>
-            </div>
+            </Link>
             <div className="stat-chip stat-chip-blue">
               <span className="stat-chip-val">{executiveKpis.meterOnlinePct ?? 0}%</span>
               <span className="stat-chip-label">Meters Online</span>

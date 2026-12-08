@@ -593,9 +593,15 @@ export function AlertsClient({
                   <td>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                       {meter ? (
-                        <Link href={`/devices/${meter}`} className="table-link-mono" title={`Inspect device ${meter}`}>
-                          {meter}
-                        </Link>
+                        a.hasDevice === false || a.isDistributionLeak ? (
+                          <Link href="/distribution" className="table-link-mono" title="Open Distribution & Leaks">
+                            {meter}
+                          </Link>
+                        ) : (
+                          <Link href={`/devices/${meter}`} className="table-link-mono" title={`Inspect device ${meter}`}>
+                            {meter}
+                          </Link>
+                        )
                       ) : (
                         <span className="text-muted-sm">—</span>
                       )}
@@ -607,7 +613,12 @@ export function AlertsClient({
                     </div>
                   </td>
                   <td style={{ maxWidth: 300, color: '#1e293b', fontSize: '0.85rem' }}>
-                    {a.message}
+                    <div>{a.message}</div>
+                    {a.detectionReason && (
+                      <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: 2 }}>
+                        {a.detectionReason}
+                      </div>
+                    )}
                   </td>
                   <td className="text-muted-sm" suppressHydrationWarning>
                     {formatLastSeen(a.createdAt)}

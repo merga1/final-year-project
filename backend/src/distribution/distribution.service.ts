@@ -17,6 +17,8 @@ import { PumpMaintenanceLog } from './pump-maintenance-log.entity';
 import { DistributionPipeline, PipelineStatus, PipelineTier } from './distribution-pipeline.entity';
 import { LeakReport, LeakSeverity, LeakStatus } from './leak-report.entity';
 import { Device } from '../devices/device.entity';
+import { AlertsService } from '../alerts/alerts.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { AuditService } from '../audit/audit.service';
 import {
   LatLng,
@@ -66,6 +68,8 @@ export class DistributionService {
     @Optional() @InjectRepository(Device) private readonly deviceRepo?: Repository<Device>,
     @Optional() private readonly roadRouting?: RoadRoutingService,
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly alertsService?: AlertsService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   // ── Overview ──────────────────────────────────────────────────────────────
@@ -802,7 +806,21 @@ export class DistributionService {
       repairedAt: null,
       reportedById: reportedById ?? null,
     });
-    return this.leakRepo.save(leak);
+    const saved = await this.leakRepo.save(leak);
+    if (saved.status === 'reported' || saved.status === 'verified') {
+      await this.alertsService?.syncOpenLeakAlerts().catch(() => null);
+      await this.notifications
+        ?.notifyAdmins({
+          type: 'possible_leak',
+          title: `Distribution Leak Reported (${saved.operationalZone || 'Network'})`,
+          message:
+            saved.description?.trim() ||
+            `Severity ${saved.severity} leak reported at (${saved.latitude.toFixed(4)}, ${saved.longitude.toFixed(4)})`,
+          relatedId: saved.id,
+        })
+        .catch(() => null);
+    }
+    return saved;
   }
 
   async updateLeak(id: string, body: Partial<LeakReport>) {
@@ -831,7 +849,9 @@ export class DistributionService {
     if (body.repairedAt !== undefined) {
       leak.repairedAt = body.repairedAt ? asDate(body.repairedAt, 'repairedAt') : null;
     }
-    return this.leakRepo.save(leak);
+    const saved = await this.leakRepo.save(leak);
+    await this.alertsService?.syncOpenLeakAlerts().catch(() => null);
+    return saved;
   }
 
   /** Compact layers for GIS overview. */

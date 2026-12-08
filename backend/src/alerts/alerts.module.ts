@@ -6,6 +6,8 @@ import { Device } from '../devices/device.entity';
 import { Customer } from '../customers/customer.entity';
 import { DeviceReading } from '../readings/device-reading.entity';
 import { SupportTicket } from '../support-tickets/support-ticket.entity';
+import { LeakReport } from '../distribution/leak-report.entity';
+import { DistributionPipeline } from '../distribution/distribution-pipeline.entity';
 import { AlertsService } from './alerts.service';
 import { AlertsController } from './alerts.controller';
 import { AnomalyService } from './anomaly.service';
@@ -22,6 +24,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
       Customer,
       DeviceReading,
       SupportTicket,
+      LeakReport,
+      DistributionPipeline,
     ]),
     TechniciansModule,
     NotificationsModule,
