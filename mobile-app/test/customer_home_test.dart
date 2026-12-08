@@ -6,6 +6,20 @@ import 'package:smart_water_mobile/screens/home_screen.dart';
 
 class FakeMobileRepository implements MobileRepository {
   @override
+  DateTime? lastSyncedAt;
+
+  @override
+  bool showingCachedData = false;
+
+  @override
+  int pendingMutations = 0;
+
+  @override
+  Future<int> flushQueue() async {
+    return pendingMutations;
+  }
+
+  @override
   Future<MobileHomeData> fetchHome() async {
     return const MobileHomeData(
       customerName: 'Abel Tesfaye',
@@ -44,6 +58,7 @@ class FakeMobileRepository implements MobileRepository {
     String type = 'Sensor Issue',
     String description = '',
     String? customerAddress,
+    String? idempotencyKey,
   }) async {
     return SupportTicket(
       id: 'mock-1',
@@ -83,6 +98,20 @@ class FakeMobileRepository implements MobileRepository {
 
 class DelayedMobileRepository implements MobileRepository {
   @override
+  DateTime? lastSyncedAt;
+
+  @override
+  bool showingCachedData = false;
+
+  @override
+  int pendingMutations = 0;
+
+  @override
+  Future<int> flushQueue() async {
+    return pendingMutations;
+  }
+
+  @override
   Future<MobileHomeData> fetchHome() async {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     return const MobileHomeData(
@@ -116,6 +145,7 @@ class DelayedMobileRepository implements MobileRepository {
     String type = 'Sensor Issue',
     String description = '',
     String? customerAddress,
+    String? idempotencyKey,
   }) async {
     throw UnimplementedError();
   }
