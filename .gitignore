@@ -12,6 +12,8 @@ coverage/
 .env
 .env.*
 !.env.example
+tmp_dburl.txt
+**/tmp_dburl.txt
 
 # Flutter / Dart
 .dart_tool/

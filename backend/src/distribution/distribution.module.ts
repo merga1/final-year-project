@@ -8,7 +8,9 @@ import { Pump } from './pump.entity';
 import { PumpMaintenanceLog } from './pump-maintenance-log.entity';
 import { DistributionPipeline } from './distribution-pipeline.entity';
 import { LeakReport } from './leak-report.entity';
+import { Device } from '../devices/device.entity';
 import { DistributionService } from './distribution.service';
+import { RoadRoutingService } from './road-routing.service';
 import { DistributionController } from './distribution.controller';
 
 @Module({
@@ -22,10 +24,11 @@ import { DistributionController } from './distribution.controller';
       PumpMaintenanceLog,
       DistributionPipeline,
       LeakReport,
+      Device,
     ]),
   ],
   controllers: [DistributionController],
-  providers: [DistributionService],
-  exports: [DistributionService],
+  providers: [DistributionService, RoadRoutingService],
+  exports: [DistributionService, RoadRoutingService],
 })
 export class DistributionModule {}

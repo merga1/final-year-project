@@ -120,6 +120,22 @@ export class DistributionController {
     return this.service.createPipeline(body);
   }
 
+  @Post('pipelines/auto-route')
+  autoRoutePipelines(@Body() body: any, @Req() req: any) {
+    const actor = req.user?.email ?? req.user?.sub ?? 'Admin';
+    return this.service.autoRouteNetwork(body ?? {}, actor);
+  }
+
+  @Post('pipelines/sync-network')
+  syncRoutedNetwork(@Body() body: any, @Req() req: any) {
+    const actor = req.user?.email ?? req.user?.sub ?? 'Admin';
+    return this.service.syncRoutedNetwork(
+      body?.segments ?? [],
+      Boolean(body?.replaceAll),
+      actor,
+    );
+  }
+
   @Patch('pipelines/:id')
   updatePipeline(@Param('id') id: string, @Body() body: any) {
     return this.service.updatePipeline(id, body);

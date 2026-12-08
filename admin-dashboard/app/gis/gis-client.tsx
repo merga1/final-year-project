@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useCallback, useState } from 'react';
 import { adminProxyFetch } from '../../lib/client-api';
+import { buildBrowserOsrmNetwork, type BrowserNetworkNode } from './osrm-network';
 import type {
   GisAlertMarker,
   GisDeviceMarker,
@@ -78,6 +79,8 @@ export function GisClient({
   const [showLeaks, setShowLeaks] = useState(true);
   const [selected, setSelected] = useState<SelectedGisFeature>(null);
   const [loading, setLoading] = useState(false);
+  const [routingBusy, setRoutingBusy] = useState(false);
+  const [routingMsg, setRoutingMsg] = useState('');
   const [error, setError] = useState(initialError);
 
   const refreshMap = useCallback(
@@ -124,26 +127,108 @@ export function GisClient({
     setSelected(item);
   }, []);
 
+  async function handleAutoRouteAlongRoads() {
+    setRoutingBusy(true);
+    setError('');
+    setRoutingMsg('');
+    try {
+      const autoRes = await adminProxyFetch('/api/admin/distribution/pipelines/auto-route', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...(zone !== 'all' ? { zone } : {}),
+          replaceAll: true,
+        }),
+      });
+      if (!autoRes.ok) {
+        const errData = await autoRes.json().catch(() => ({}));
+        throw new Error(errData?.message || `Auto-route failed (${autoRes.status})`);
+      }
+      const autoJson = await autoRes.json();
+
+      if (autoJson?.synced) {
+        setRoutingMsg(
+          `Connected all plotted devices along OSM roads (${autoJson.mainCount} road mains, ${autoJson.lateralCount} house service laterals).`,
+        );
+        await refreshMap();
+        return;
+      }
+
+      if (autoJson?.needsBrowserOsrm && Array.isArray(autoJson.nodes) && autoJson.nodes.length > 0) {
+        const segments = await buildBrowserOsrmNetwork(autoJson.nodes as BrowserNetworkNode[]);
+        const syncRes = await adminProxyFetch('/api/admin/distribution/pipelines/sync-network', {
+          method: 'POST',
+          body: JSON.stringify({ segments, replaceAll: true }),
+        });
+        if (!syncRes.ok) {
+          const errData = await syncRes.json().catch(() => ({}));
+          throw new Error(errData?.message || 'Failed to save road-routed network');
+        }
+        const syncJson = await syncRes.json();
+        setRoutingMsg(
+          `Routed & saved ${syncJson.mainCount} road mains and ${syncJson.lateralCount} off-road house service connections.`,
+        );
+        await refreshMap();
+        return;
+      }
+
+      setRoutingMsg(autoJson?.message || 'No plotted devices available to route.');
+    } catch (err: any) {
+      setError(err?.message ?? 'Could not auto-route pipelines along roads');
+    } finally {
+      setRoutingBusy(false);
+    }
+  }
+
+  async function handleTogglePipelineStatus(pipe: GisPipelineFeature, nextStatus: 'operational' | 'isolated' | 'leaking') {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await adminProxyFetch(`/api/admin/distribution/pipelines/${pipe.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (!res.ok) throw new Error('Could not update pipeline status');
+      setSelected({ kind: 'pipeline', data: { ...pipe, status: nextStatus } });
+      await refreshMap();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to update pipeline status');
+    } finally {
+      setLoading(false);
+    }
+  }
+
   return (
     <div className="section-container">
       <div className="section-header-row" style={{ marginBottom: 16 }}>
         <div>
           <h2 className="section-main-title">Utility GIS Map</h2>
           <p className="text-muted-sm">
-            Real-time spatial overview of smart water meters, active alerts, and field technician assignments.
+            Real-time spatial overview of smart water meters, road-following distribution mains, off-road service laterals, alerts, and field crews.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-primary-blue"
-          disabled={loading}
-          onClick={() => refreshMap()}
-        >
-          {loading ? 'Refreshing...' : 'Refresh Map'}
-        </button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn-outline-gray"
+            disabled={routingBusy || loading}
+            onClick={handleAutoRouteAlongRoads}
+            title="Snaps every meter to the nearest street, builds road-following mains, and adds short off-road house service connections"
+          >
+            {routingBusy ? 'Routing on Roads...' : 'Connect All Devices (On Roads)'}
+          </button>
+          <button
+            type="button"
+            className="btn-primary-blue"
+            disabled={loading || routingBusy}
+            onClick={() => refreshMap()}
+          >
+            {loading ? 'Refreshing...' : 'Refresh Map'}
+          </button>
+        </div>
       </div>
 
       {error && <div className="form-error-alert">{error}</div>}
+      {routingMsg && <div className="form-success-alert">{routingMsg}</div>}
 
       {/* Stat Strip */}
       <div className="stats-strip" style={{ marginBottom: 16 }}>
@@ -284,7 +369,9 @@ export function GisClient({
             <span><span style={{ color: '#dc2626' }}>●</span> Offline / Alert / Leak</span>
             <span><span style={{ color: '#2563eb' }}>●</span> Technician</span>
             <span><span style={{ color: '#0891b2' }}>●</span> Reservoir</span>
-            <span><span style={{ color: '#0ea5e9' }}>━</span> Pipeline</span>
+            <span><span style={{ color: '#0284c7' }}>━━</span> Water Main (On Road)</span>
+            <span><span style={{ color: '#06b6d4' }}>- -</span> Service Lateral (Off Road → Meter)</span>
+            <span><span style={{ color: '#0369a1' }}>◎</span> Road Tap Junction</span>
           </div>
         </div>
 
@@ -373,10 +460,40 @@ export function GisClient({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: '0.86rem' }}>
                 <strong>{selected.data.code}</strong>
                 <div>{selected.data.name}</div>
-                <div>Status: <b>{selected.data.status}</b>{selected.data.diameterMm != null ? ` · Ø ${selected.data.diameterMm} mm` : ''}</div>
-                <Link href="/distribution" className="btn-primary-blue" style={{ textDecoration: 'none', fontSize: '0.8rem', alignSelf: 'flex-start' }}>
-                  Manage Distribution
-                </Link>
+                <div className="text-muted-sm">
+                  {selected.data.pipelineTier === 'service_lateral'
+                    ? 'Service Lateral (Off-Road House Connection)'
+                    : selected.data.pipelineTier === 'secondary'
+                      ? 'Street Feeder Main'
+                      : 'Distribution Main (On Road)'}
+                </div>
+                <div>
+                  Status: <b>{selected.data.status}</b>
+                  {selected.data.diameterMm != null ? ` · Ø ${selected.data.diameterMm} mm` : ''}
+                  {selected.data.lengthMeters != null ? ` · ${Math.round(selected.data.lengthMeters)} m` : ''}
+                </div>
+                {selected.data.connectedMeterId && (
+                  <div>Connected Meter: <b>{selected.data.connectedMeterId}</b></div>
+                )}
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn-outline-gray"
+                    style={{ fontSize: '0.76rem', padding: '4px 10px' }}
+                    disabled={loading}
+                    onClick={() =>
+                      handleTogglePipelineStatus(
+                        selected.data,
+                        selected.data.status === 'isolated' ? 'operational' : 'isolated',
+                      )
+                    }
+                  >
+                    {selected.data.status === 'isolated' ? 'Restore Flow' : 'Isolate Valve'}
+                  </button>
+                  <Link href="/distribution" className="btn-primary-blue" style={{ textDecoration: 'none', fontSize: '0.8rem' }}>
+                    Distribution
+                  </Link>
+                </div>
               </div>
             )}
             {selected?.kind === 'leak' && (

@@ -565,11 +565,18 @@ export function DistributionClient({
           </div>
 
           <div className="detail-card" style={{ overflowX: 'auto' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' }}>
+              <h3 className="detail-card-subtitle" style={{ margin: 0 }}>Distribution Mains & Service Laterals</h3>
+              <Link href="/gis" className="btn-outline-gray" style={{ textDecoration: 'none', fontSize: '0.82rem' }}>
+                Auto-Route All Devices Along Roads in GIS →
+              </Link>
+            </div>
             <table className="data-table">
               <thead>
                 <tr>
                   <th>Code</th>
                   <th>Name</th>
+                  <th>Tier</th>
                   <th>Zone</th>
                   <th>Diameter</th>
                   <th>Points</th>
@@ -581,6 +588,11 @@ export function DistributionClient({
                   <tr key={p.id}>
                     <td className="link-mono">{p.code}</td>
                     <td>{p.name}</td>
+                    <td>
+                      <span className="status-badge status-info" style={{ fontSize: '0.72rem' }}>
+                        {p.pipelineTier === 'service_lateral' ? 'House Lateral' : p.pipelineTier === 'secondary' ? 'Feeder' : 'Road Main'}
+                      </span>
+                    </td>
                     <td>{p.operationalZone ?? '—'}</td>
                     <td>{p.diameterMm != null ? `${p.diameterMm} mm` : '—'}</td>
                     <td>{Array.isArray(p.pathCoordinates) ? p.pathCoordinates.length : 0}</td>
@@ -588,7 +600,7 @@ export function DistributionClient({
                   </tr>
                 ))}
                 {initialPipelines.length === 0 && (
-                  <tr><td colSpan={6} className="text-muted-sm">No pipelines registered yet.</td></tr>
+                  <tr><td colSpan={7} className="text-muted-sm">No pipelines registered yet.</td></tr>
                 )}
               </tbody>
             </table>

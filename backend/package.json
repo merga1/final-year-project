@@ -14,6 +14,7 @@
     "migration:revert": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:revert -d src/database/data-source.ts",
     "migration:show": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli.js migration:show -d src/database/data-source.ts",
     "seed": "ts-node -r tsconfig-paths/register src/database/seed.ts",
+    "populate:showcase": "node scripts/populate-showcase.mjs",
     "simulate:meters": "node scripts/meter-simulator.mjs",
     "test:smoke": "node scripts/smoke-test.mjs"
   },

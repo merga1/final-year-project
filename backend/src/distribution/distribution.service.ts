@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
@@ -11,8 +12,17 @@ import { Reservoir, ReservoirStatus } from './reservoir.entity';
 import { ReservoirLevelLog, LevelEntryMode } from './reservoir-level-log.entity';
 import { Pump, PumpStatus, PumpType } from './pump.entity';
 import { PumpMaintenanceLog } from './pump-maintenance-log.entity';
-import { DistributionPipeline, PipelineStatus } from './distribution-pipeline.entity';
+import { DistributionPipeline, PipelineStatus, PipelineTier } from './distribution-pipeline.entity';
 import { LeakReport, LeakSeverity, LeakStatus } from './leak-report.entity';
+import { Device } from '../devices/device.entity';
+import { AuditService } from '../audit/audit.service';
+import {
+  LatLng,
+  PlottedNodeInput,
+  polylineLengthMeters,
+  RoadRoutingService,
+  RoutedPipelineSegment,
+} from './road-routing.service';
 
 function asDate(value: any, field: string): Date {
   const d = value instanceof Date ? value : new Date(value);
@@ -48,6 +58,9 @@ export class DistributionService {
     @InjectRepository(PumpMaintenanceLog) private readonly pumpMaintRepo: Repository<PumpMaintenanceLog>,
     @InjectRepository(DistributionPipeline) private readonly pipelineRepo: Repository<DistributionPipeline>,
     @InjectRepository(LeakReport) private readonly leakRepo: Repository<LeakReport>,
+    @Optional() @InjectRepository(Device) private readonly deviceRepo?: Repository<Device>,
+    @Optional() private readonly roadRouting?: RoadRoutingService,
+    @Optional() private readonly audit?: AuditService,
   ) {}
 
   // ── Overview ──────────────────────────────────────────────────────────────
@@ -425,9 +438,15 @@ export class DistributionService {
     return { ...pipeline, recentLeaks: leaks };
   }
 
-  createPipeline(body: {
+  async createPipeline(body: {
     name: string;
     code: string;
+    pipelineTier?: PipelineTier;
+    connectedMeterId?: string | null;
+    connectedDeviceId?: string | null;
+    roadAnchorPoint?: [number, number] | null;
+    routedOnRoad?: boolean;
+    snapToRoads?: boolean;
     operationalZone?: string | null;
     material?: string | null;
     diameterMm?: number | null;
@@ -446,14 +465,42 @@ export class DistributionService {
         throw new BadRequestException('pathCoordinates must be [lat,lng] number pairs');
       }
     }
+
+    let pathCoordinates: LatLng[] = body.pathCoordinates;
+    let routedOnRoad = Boolean(body.routedOnRoad);
+    if (body.snapToRoads && this.roadRouting) {
+      const snappedPts = await Promise.all(
+        pathCoordinates.map((pt) => this.roadRouting!.snapToNearestRoad(pt)),
+      );
+      const segments: LatLng[] = [];
+      for (let i = 1; i < snappedPts.length; i++) {
+        const seg = await this.roadRouting.routeAlongRoad(
+          snappedPts[i - 1].roadPoint,
+          snappedPts[i].roadPoint,
+        );
+        if (seg.routedOnRoad) routedOnRoad = true;
+        if (i === 1) segments.push(...seg.path);
+        else segments.push(...seg.path.slice(1));
+      }
+      if (segments.length >= 2) pathCoordinates = segments;
+    }
+
+    const computedLength =
+      body.lengthMeters != null ? Number(body.lengthMeters) : polylineLengthMeters(pathCoordinates);
+
     const entity = this.pipelineRepo.create({
       name: body.name.trim(),
       code: body.code.trim().toUpperCase(),
+      pipelineTier: body.pipelineTier ?? 'main',
+      connectedMeterId: body.connectedMeterId ?? null,
+      connectedDeviceId: body.connectedDeviceId ?? null,
+      roadAnchorPoint: body.roadAnchorPoint ?? null,
+      routedOnRoad,
       operationalZone: body.operationalZone?.trim() || null,
       material: body.material ?? null,
       diameterMm: body.diameterMm ?? null,
-      lengthMeters: body.lengthMeters ?? null,
-      pathCoordinates: body.pathCoordinates,
+      lengthMeters: computedLength,
+      pathCoordinates,
       status: body.status ?? 'operational',
       notes: body.notes ?? null,
     });
@@ -465,6 +512,11 @@ export class DistributionService {
     if (!pipeline) throw new NotFoundException('Pipeline not found');
     if (body.name != null) pipeline.name = String(body.name).trim();
     if (body.code != null) pipeline.code = String(body.code).trim().toUpperCase();
+    if (body.pipelineTier != null) pipeline.pipelineTier = body.pipelineTier;
+    if (body.connectedMeterId !== undefined) pipeline.connectedMeterId = body.connectedMeterId;
+    if (body.connectedDeviceId !== undefined) pipeline.connectedDeviceId = body.connectedDeviceId;
+    if (body.roadAnchorPoint !== undefined) pipeline.roadAnchorPoint = body.roadAnchorPoint;
+    if (body.routedOnRoad !== undefined) pipeline.routedOnRoad = Boolean(body.routedOnRoad);
     if (body.operationalZone !== undefined) {
       pipeline.operationalZone = body.operationalZone?.trim() || null;
     }
@@ -476,10 +528,182 @@ export class DistributionService {
         throw new BadRequestException('pathCoordinates requires at least 2 points');
       }
       pipeline.pathCoordinates = body.pathCoordinates;
+      if (body.lengthMeters === undefined) {
+        pipeline.lengthMeters = polylineLengthMeters(body.pathCoordinates);
+      }
     }
     if (body.status != null) pipeline.status = body.status;
     if (body.notes !== undefined) pipeline.notes = body.notes;
     return this.pipelineRepo.save(pipeline);
+  }
+
+  async syncRoutedNetwork(
+    segments: RoutedPipelineSegment[],
+    replaceAll = false,
+    actor = 'Admin',
+  ) {
+    if (!Array.isArray(segments)) {
+      throw new BadRequestException('segments array is required');
+    }
+    for (const seg of segments) {
+      if (!seg?.code?.trim() || !seg?.name?.trim()) {
+        throw new BadRequestException('Each pipeline segment requires code and name');
+      }
+      if (!Array.isArray(seg.pathCoordinates) || seg.pathCoordinates.length < 2) {
+        throw new BadRequestException(`Segment ${seg.code} requires at least 2 pathCoordinates`);
+      }
+    }
+
+    const existing = await this.pipelineRepo.find();
+    const toRemove = existing.filter((p) => {
+      if (replaceAll) return true;
+      return (
+        p.code.startsWith('AUTO-MAIN-') ||
+        p.code.startsWith('LAT-') ||
+        p.pipelineTier === 'service_lateral'
+      );
+    });
+    if (toRemove.length > 0) {
+      await Promise.all(toRemove.map((r) => this.pipelineRepo.delete(r.id)));
+    }
+
+    const savedRows: DistributionPipeline[] = [];
+    for (const seg of segments) {
+      const code = seg.code.trim().toUpperCase();
+      const dup = await this.pipelineRepo.findOne({ where: { code } });
+      const row = dup
+        ? Object.assign(dup, {
+            name: seg.name.trim(),
+            pipelineTier: seg.pipelineTier ?? 'main',
+            operationalZone: seg.operationalZone ?? null,
+            material: seg.material ?? 'HDPE',
+            diameterMm: seg.diameterMm ?? (seg.pipelineTier === 'service_lateral' ? 25 : 160),
+            lengthMeters: seg.lengthMeters ?? polylineLengthMeters(seg.pathCoordinates),
+            pathCoordinates: seg.pathCoordinates,
+            connectedMeterId: seg.connectedMeterId ?? null,
+            connectedDeviceId: seg.connectedDeviceId ?? null,
+            roadAnchorPoint: seg.roadAnchorPoint ?? null,
+            routedOnRoad: Boolean(seg.routedOnRoad),
+            notes: seg.notes ?? null,
+          })
+        : this.pipelineRepo.create({
+            code,
+            name: seg.name.trim(),
+            pipelineTier: seg.pipelineTier ?? 'main',
+            operationalZone: seg.operationalZone ?? null,
+            material: seg.material ?? 'HDPE',
+            diameterMm: seg.diameterMm ?? (seg.pipelineTier === 'service_lateral' ? 25 : 160),
+            lengthMeters: seg.lengthMeters ?? polylineLengthMeters(seg.pathCoordinates),
+            pathCoordinates: seg.pathCoordinates,
+            connectedMeterId: seg.connectedMeterId ?? null,
+            connectedDeviceId: seg.connectedDeviceId ?? null,
+            roadAnchorPoint: seg.roadAnchorPoint ?? null,
+            routedOnRoad: Boolean(seg.routedOnRoad),
+            status: 'operational',
+            notes: seg.notes ?? null,
+          });
+      savedRows.push(await this.pipelineRepo.save(row));
+    }
+
+    const mainCount = savedRows.filter((p) => p.pipelineTier !== 'service_lateral').length;
+    const lateralCount = savedRows.filter((p) => p.pipelineTier === 'service_lateral').length;
+
+    await this.audit?.record({
+      actor,
+      action: 'PIPELINES_ROAD_ROUTED',
+      category: 'DISTRIBUTION',
+      targetEntity: 'distribution_pipelines',
+      details: `Synchronized road-routed pipe network (${mainCount} mains, ${lateralCount} service laterals, replaceAll=${replaceAll})`,
+      status: 'SUCCESS',
+    });
+
+    return {
+      synced: true,
+      mainCount,
+      lateralCount,
+      pipelines: savedRows,
+    };
+  }
+
+  async autoRouteNetwork(
+    options: {
+      zone?: string;
+      replaceAll?: boolean;
+      osrmBaseUrl?: string;
+    } = {},
+    actor = 'Admin',
+  ) {
+    if (!this.deviceRepo || !this.roadRouting) {
+      throw new BadRequestException('Device repository or road router is unavailable');
+    }
+    const zoneFilter = options.zone?.trim().toLowerCase();
+    const [devices, reservoirs] = await Promise.all([
+      this.deviceRepo.find({ order: { meterId: 'ASC' } }),
+      this.reservoirRepo.find({ order: { name: 'ASC' } }),
+    ]);
+
+    const plottedDevices = devices.filter(
+      (d) =>
+        d.latitude != null &&
+        d.longitude != null &&
+        (!zoneFilter || (d.zone ?? '').toLowerCase() === zoneFilter),
+    );
+    const plottedReservoirs = reservoirs.filter(
+      (r) =>
+        r.latitude != null &&
+        r.longitude != null &&
+        (!zoneFilter || (r.operationalZone ?? '').toLowerCase() === zoneFilter),
+    );
+
+    const nodes: PlottedNodeInput[] = [
+      ...plottedReservoirs.map((r) => ({
+        kind: 'reservoir' as const,
+        id: r.id,
+        label: r.name,
+        zone: r.operationalZone,
+        latitude: r.latitude as number,
+        longitude: r.longitude as number,
+      })),
+      ...plottedDevices.map((d) => ({
+        kind: 'device' as const,
+        id: d.id,
+        label: d.meterId,
+        zone: d.zone,
+        latitude: d.latitude as number,
+        longitude: d.longitude as number,
+      })),
+    ];
+
+    if (nodes.length === 0) {
+      return {
+        synced: false,
+        needsBrowserOsrm: false,
+        message: 'No plotted devices or reservoirs with GPS coordinates found.',
+        nodes: [],
+      };
+    }
+
+    const built = await this.roadRouting.buildRoadAlignedNetwork({
+      nodes,
+      osrmBaseUrl: options.osrmBaseUrl,
+      requireRealRoads: true,
+    });
+
+    if (!built.osrmReachable) {
+      return {
+        synced: false,
+        needsBrowserOsrm: true,
+        message: 'Server could not reach OSRM; browser client can compute road geometry and upload via /pipelines/sync-network.',
+        nodes,
+      };
+    }
+
+    const res = await this.syncRoutedNetwork(built.segments, Boolean(options.replaceAll), actor);
+    return {
+      ...res,
+      needsBrowserOsrm: false,
+      routedOnRoadCount: built.routedOnRoadCount,
+    };
   }
 
   // ── Leak Reports ──────────────────────────────────────────────────────────
@@ -637,9 +861,16 @@ export class DistributionService {
           id: p.id,
           name: p.name,
           code: p.code,
+          pipelineTier: p.pipelineTier ?? 'main',
+          connectedMeterId: p.connectedMeterId ?? null,
+          connectedDeviceId: p.connectedDeviceId ?? null,
+          roadAnchorPoint: p.roadAnchorPoint ?? null,
+          routedOnRoad: Boolean(p.routedOnRoad),
           status: p.status,
           operationalZone: p.operationalZone,
+          material: p.material,
           diameterMm: p.diameterMm,
+          lengthMeters: p.lengthMeters,
           pathCoordinates: p.pathCoordinates,
         })),
       leaks: leaks

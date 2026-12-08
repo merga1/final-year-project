@@ -82,9 +82,16 @@ export interface GisPipelineFeature {
   id: string;
   name: string;
   code: string;
+  pipelineTier?: 'main' | 'secondary' | 'service_lateral';
+  connectedMeterId?: string | null;
+  connectedDeviceId?: string | null;
+  roadAnchorPoint?: [number, number] | null;
+  routedOnRoad?: boolean;
   status: string;
   operationalZone: string | null;
+  material?: string | null;
   diameterMm: number | null;
+  lengthMeters?: number | null;
   pathCoordinates: Array<[number, number]>;
 }
 
@@ -300,22 +307,71 @@ export function LeafletGisMap({
         }
 
         if (showPipelines) {
-          for (const pipe of pipelines) {
+          // Draw road trunk mains underneath, then off-road house service laterals & street T-junctions on top
+          const mains = pipelines.filter((p) => p.pipelineTier !== 'service_lateral');
+          const laterals = pipelines.filter((p) => p.pipelineTier === 'service_lateral');
+
+          for (const pipe of mains) {
             const latlngs = pipe.pathCoordinates.map(([lat, lng]) => [lat, lng]);
+            const isMain = (pipe.pipelineTier ?? 'main') === 'main';
             const color =
               pipe.status === 'leaking' ? '#dc2626' :
               pipe.status === 'isolated' ? '#64748b' :
-              pipe.status === 'maintenance' ? '#d97706' : '#0ea5e9';
-            const line = L.polyline(latlngs, { color, weight: 4, opacity: 0.85 });
+              pipe.status === 'maintenance' ? '#d97706' :
+              isMain ? '#0284c7' : '#0ea5e9';
+            const line = L.polyline(latlngs, {
+              color,
+              weight: isMain ? 5 : 3.5,
+              opacity: 0.9,
+              ...(pipe.status === 'isolated' ? { dashArray: '8 6' } : {}),
+            });
             line.bindPopup(
-              `<div style="min-width:180px;font-family:system-ui,sans-serif">
+              `<div style="min-width:195px;font-family:system-ui,sans-serif">
                 <div style="font-weight:700;font-size:13px">${pipe.code} · ${pipe.name}</div>
-                <div style="font-size:12px">Status: <b>${pipe.status}</b>${pipe.diameterMm != null ? ` · Ø ${pipe.diameterMm} mm` : ''}</div>
+                <div style="font-size:11px;color:#0369a1;font-weight:600;margin-top:2px">${isMain ? 'Distribution Water Main (Road)' : 'Street Feeder Main'}</div>
+                <div style="font-size:12px;margin-top:3px">Status: <b>${pipe.status}</b>${pipe.diameterMm != null ? ` · Ø ${pipe.diameterMm} mm` : ''}${pipe.lengthMeters != null ? ` · ${Math.round(pipe.lengthMeters)} m` : ''}</div>
               </div>`,
             );
             line.on('click', () => onSelect({ kind: 'pipeline', data: pipe }));
             line.addTo(group);
             for (const [lat, lng] of pipe.pathCoordinates) bounds.push([lat, lng]);
+          }
+
+          for (const latPipe of laterals) {
+            const latlngs = latPipe.pathCoordinates.map(([lat, lng]) => [lat, lng]);
+            const color =
+              latPipe.status === 'leaking' ? '#dc2626' :
+              latPipe.status === 'isolated' ? '#64748b' : '#06b6d4';
+            const line = L.polyline(latlngs, {
+              color,
+              weight: 2.5,
+              dashArray: '5 4',
+              opacity: 0.95,
+            });
+            line.bindPopup(
+              `<div style="min-width:195px;font-family:system-ui,sans-serif">
+                <div style="font-weight:700;font-size:13px">${latPipe.code}</div>
+                <div style="font-size:11px;color:#0e7490;font-weight:600">Service Lateral (Off Road → Meter)</div>
+                <div style="font-size:12px;margin-top:3px">Meter: <b>${latPipe.connectedMeterId ?? '—'}</b> · ${latPipe.lengthMeters != null ? `${Math.round(latPipe.lengthMeters)} m` : ''}</div>
+              </div>`,
+            );
+            line.on('click', () => onSelect({ kind: 'pipeline', data: latPipe }));
+            line.addTo(group);
+
+            const anchor = latPipe.roadAnchorPoint ?? latPipe.pathCoordinates[0];
+            if (anchor) {
+              const tee = L.circleMarker([anchor[0], anchor[1]], {
+                radius: 4,
+                color: '#0369a1',
+                weight: 2,
+                fillColor: '#ffffff',
+                fillOpacity: 1,
+              });
+              tee.bindTooltip(`Tap Junction (${latPipe.connectedMeterId ?? latPipe.code})`, { direction: 'top' });
+              tee.on('click', () => onSelect({ kind: 'pipeline', data: latPipe }));
+              tee.addTo(group);
+            }
+            for (const [lat, lng] of latPipe.pathCoordinates) bounds.push([lat, lng]);
           }
         }
 
@@ -466,6 +522,31 @@ export function LeafletGisMap({
           {[90, 180, 270, 360].map((y) => (
             <line key={y} x1={0} y1={y} x2={800} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
           ))}
+          {showPipelines && pipelines.map((pipe) => {
+            const ptsStr = pipe.pathCoordinates
+              .map(([lat, lng]) => {
+                const pt = project(lat, lng);
+                return `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`;
+              })
+              .join(' ');
+            const isLat = pipe.pipelineTier === 'service_lateral';
+            const stroke =
+              pipe.status === 'leaking' ? '#dc2626' :
+              pipe.status === 'isolated' ? '#64748b' :
+              isLat ? '#06b6d4' : '#0284c7';
+            return (
+              <polyline
+                key={pipe.id}
+                points={ptsStr}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={isLat ? 2 : 4}
+                strokeDasharray={isLat ? '5 4' : undefined}
+                style={{ cursor: 'pointer' }}
+                onClick={() => onSelect({ kind: 'pipeline', data: pipe })}
+              />
+            );
+          })}
           {showMeters && devices.map((d) => {
             const pt = project(d.latitude, d.longitude);
             return (
