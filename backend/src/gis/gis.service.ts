@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Device, Connectivity } from '../devices/device.entity';
@@ -35,6 +35,8 @@ function inBbox(
 
 @Injectable()
 export class GisService {
+  private readonly logger = new Logger(GisService.name);
+
   constructor(
     @InjectRepository(Device) private readonly deviceRepo: Repository<Device>,
     @InjectRepository(DeviceReading) private readonly readingRepo: Repository<DeviceReading>,
@@ -57,20 +59,23 @@ export class GisService {
     const customerById = new Map(customers.map((c) => [c.id, c]));
     const techById = new Map(technicians.map((t) => [t.id, t]));
 
-    // Fetch latest reading per plotted device (batched safely for both SQLite and PostgreSQL).
+    // Fetch latest reading per plotted device in small batches to avoid exhausting DB pool limits.
     const plottedAll = devices.filter(
       (d) => d.latitude != null && d.longitude != null,
     );
     const latestByMeter = new Map<string, DeviceReading>();
-    await Promise.all(
-      plottedAll.map(async (dev) => {
-        const latest = await this.readingRepo.findOne({
-          where: { meterId: dev.meterId },
-          order: { timestamp: 'DESC' },
-        });
-        if (latest) latestByMeter.set(dev.meterId, latest);
-      }),
-    );
+    for (let i = 0; i < plottedAll.length; i += 10) {
+      const batch = plottedAll.slice(i, i + 10);
+      await Promise.all(
+        batch.map(async (dev) => {
+          const latest = await this.readingRepo.findOne({
+            where: { meterId: dev.meterId },
+            order: { timestamp: 'DESC' },
+          });
+          if (latest) latestByMeter.set(dev.meterId, latest);
+        }),
+      );
+    }
 
     const openAlertsByMeter = new Map<string, Alert[]>();
     for (const a of openAlerts) {
@@ -221,9 +226,22 @@ export class GisService {
         connectivity: d.connectivity,
       }));
 
-    const distributionLayers = this.distributionService
-      ? await this.distributionService.getGisLayers(query.zone)
-      : { sources: [], reservoirs: [], pumps: [], pipelines: [], leaks: [] };
+    let distributionLayers = {
+      sources: [] as any[],
+      reservoirs: [] as any[],
+      pumps: [] as any[],
+      pipelines: [] as any[],
+      leaks: [] as any[],
+    };
+    if (this.distributionService) {
+      try {
+        distributionLayers = await this.distributionService.getGisLayers(query.zone);
+      } catch (err: any) {
+        this.logger.warn(
+          `Failed to load distribution GIS layers cleanly: ${err?.message ?? err}`,
+        );
+      }
+    }
 
     // Apply bbox filter to point-based distribution assets when provided
     const filterBbox = <T extends { latitude: number; longitude: number }>(items: T[]) =>

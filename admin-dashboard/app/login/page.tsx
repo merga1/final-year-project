@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 
@@ -80,6 +81,12 @@ export default function LoginPage() {
             {loading ? 'Signing in…' : 'Login'}
           </button>
         </form>
+
+        <div style={{ marginTop: 14, textAlign: 'right', fontSize: '0.85rem' }}>
+          <Link href="/forgot-password" style={{ color: '#1e6b52', fontWeight: 600 }}>
+            Forgot password?
+          </Link>
+        </div>
 
         <div className="login-hint">
           Demo Admin: <code>admin2@gmail.com</code> / <code>admin123</code>

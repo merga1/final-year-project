@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, NotFoundException, Optional } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { SupportTicket } from './support-ticket.entity';
@@ -10,6 +10,26 @@ import { AuditService } from '../audit/audit.service';
 import {
   AdminCreateTicketDto, AdminUpdateTicketDto, TechnicianTransitionDto,
 } from './dto/ticket.dto';
+
+const TERMINAL_STATUSES = new Set(['resolved', 'closed', 'cancelled']);
+
+function isMeterInstallTicket(t: { type?: string | null; issue?: string | null; subject?: string | null }) {
+  const type = (t.type ?? '').toLowerCase();
+  const issue = (t.issue ?? '').toLowerCase();
+  const subject = (t.subject ?? '').toLowerCase();
+  return type.includes('water meter') || issue.includes('water meter') || subject.includes('water meter');
+}
+
+function isRegistrationTicket(t: { type?: string | null; issue?: string | null; description?: string | null }) {
+  const type = (t.type ?? '').toLowerCase();
+  const issue = (t.issue ?? '').toLowerCase();
+  const desc = (t.description ?? '').toLowerCase();
+  return (
+    type === 'new customer registration' ||
+    issue.includes('registration') ||
+    desc.includes('awaiting administrator approval')
+  );
+}
 
 @Injectable()
 export class SupportTicketsService {
@@ -158,7 +178,85 @@ export class SupportTicketsService {
     return saved;
   }
 
+  private async resolveDeviceForTicket(deviceRef?: string | null, customerId?: string | null): Promise<Device | null> {
+    const cleanRef = deviceRef?.trim();
+    if (cleanRef) {
+      const byMeter = await this.deviceRepo.findOneBy({ meterId: cleanRef }).catch(() => null);
+      if (byMeter) return byMeter;
+      const byId = await this.deviceRepo.findOneBy({ id: cleanRef }).catch(() => null);
+      if (byId) return byId;
+    }
+    if (customerId) {
+      const byCust = await this.deviceRepo.findOneBy({ customerId }).catch(() => null);
+      if (byCust) return byCust;
+      const customer = await this.customerRepo.findOneBy({ id: customerId }).catch(() => null);
+      if (customer?.meterId) {
+        return this.deviceRepo.findOneBy({ meterId: customer.meterId }).catch(() => null);
+      }
+    }
+    return null;
+  }
+
+  private async linkCustomerAndDevice(customerId: string, device: Device, activateDevice = false) {
+    if (device.customerId && device.customerId !== customerId) {
+      throw new ConflictException(`Water meter ${device.meterId} is already linked to another account`);
+    }
+    const otherOwner = await this.customerRepo.findOneBy({ meterId: device.meterId }).catch(() => null);
+    if (otherOwner && otherOwner.id !== customerId) {
+      throw new ConflictException(`Water meter ${device.meterId} is already linked to another account`);
+    }
+
+    const customer = await this.customerRepo.findOneBy({ id: customerId }).catch(() => null);
+    if (customer?.meterId && customer.meterId !== device.meterId) {
+      await this.deviceRepo.update({ meterId: customer.meterId }, { customerId: null as any }).catch(() => null);
+    }
+
+    if (customer) {
+      await this.customerRepo.update(customerId, {
+        meterId: device.meterId,
+        accountStatus: 'active',
+      });
+    }
+    await this.deviceRepo.update(
+      { id: device.id },
+      {
+        customerId,
+        ...(activateDevice ? { connectivity: 'ONLINE' } : {}),
+      },
+    );
+  }
+
   async createCustomerTicket(data: Partial<SupportTicket>) {
+    let customerAddress = data.customerAddress?.trim() || undefined;
+    const isMeterReq = isMeterInstallTicket(data);
+
+    if (data.customerId) {
+      const customer = await this.customerRepo.findOneBy({ id: data.customerId }).catch(() => null);
+      if (customer) {
+        customerAddress = customerAddress ?? customer.address ?? undefined;
+        if (isMeterReq) {
+          if (customer.meterId) {
+            throw new BadRequestException(
+              `Your account already has water meter ${customer.meterId} assigned.`,
+            );
+          }
+          const existingTickets = await this.repo.find({
+            where: { customerId: data.customerId },
+          });
+          const activeMeterReq = existingTickets.find(
+            (t) =>
+              isMeterInstallTicket(t) &&
+              !TERMINAL_STATUSES.has((t.status ?? '').toLowerCase()),
+          );
+          if (activeMeterReq) {
+            throw new ConflictException(
+              'You already have an active Water Meter Request in progress.',
+            );
+          }
+        }
+      }
+    }
+
     const now = new Date();
     const ticket = this.repo.create({
       customerId: data.customerId,
@@ -167,7 +265,7 @@ export class SupportTicketsService {
       issue: data.issue,
       description: data.description,
       priority: data.priority,
-      customerAddress: data.customerAddress,
+      customerAddress,
       deviceId: data.deviceId,
       status: 'pending',
       subject: data.subject || data.issue || data.description || 'Customer Support',
@@ -214,11 +312,68 @@ export class SupportTicketsService {
     if (!before) throw new NotFoundException('Ticket not found');
 
     const updatePayload: Partial<SupportTicket> = {};
+    const now = new Date();
 
-    // 1. Record status and assignment changes in the ticket history
+    // 1. Resolve normalized target technician and status first
+    const requestedTechProvided = data.technicianId !== undefined;
+    const afterTechId = requestedTechProvided
+      ? (data.technicianId?.trim() || null)
+      : before.technicianId;
+
+    let afterStatus = (data.status ?? before.status).toLowerCase();
+    // Auto-advance pending/open -> assigned when a technician is assigned without explicit status
+    if (
+      requestedTechProvided &&
+      afterTechId &&
+      data.status === undefined &&
+      ['pending', 'open'].includes(before.status.toLowerCase())
+    ) {
+      afterStatus = 'assigned';
+    }
+
+    const beforeStatus = before.status.toLowerCase();
+    const wasActive = !TERMINAL_STATUSES.has(beforeStatus);
+    const willBeActive = !TERMINAL_STATUSES.has(afterStatus);
+
+    // 2. Device / Meter validation & normalization (resolve UUID or meterId cleanly)
+    let resolvedDevice: Device | null = null;
+    if (data.deviceId !== undefined) {
+      const trimmedDevice = data.deviceId?.trim();
+      if (trimmedDevice) {
+        resolvedDevice = await this.resolveDeviceForTicket(trimmedDevice, before.customerId);
+        if (!resolvedDevice) {
+          throw new NotFoundException(`Water meter ${trimmedDevice} not found`);
+        }
+        updatePayload.deviceId = resolvedDevice.meterId;
+      } else {
+        updatePayload.deviceId = null as any;
+      }
+    } else if (before.deviceId) {
+      resolvedDevice = await this.resolveDeviceForTicket(before.deviceId, before.customerId);
+    }
+
+    const effectiveCustomerId = before.customerId ?? null;
+    const meterInstall = isMeterInstallTicket({
+      type: data.type ?? before.type,
+      issue: data.issue ?? before.issue,
+      subject: data.subject ?? before.subject,
+    });
+
+    if (resolvedDevice && effectiveCustomerId && meterInstall) {
+      if (data.deviceId !== undefined || (afterStatus === 'resolved' && beforeStatus !== 'resolved')) {
+        await this.linkCustomerAndDevice(
+          effectiveCustomerId,
+          resolvedDevice,
+          afterStatus === 'resolved',
+        );
+        updatePayload.deviceId = resolvedDevice.meterId;
+      }
+    }
+
+    // 3. Record status and assignment changes in the ticket history
     const reasonText = data.reassignReason || data.reason || data.notes;
     if (reasonText) updatePayload.notes = reasonText;
-    if (reasonText || data.status !== undefined || data.technicianId !== undefined) {
+    if (reasonText || data.status !== undefined || requestedTechProvided) {
       let historyArr: any[] = [];
       try {
         if (before.statusHistory) {
@@ -229,37 +384,28 @@ export class SupportTicketsService {
         historyArr = [{ entry: before.statusHistory }];
       }
       const historyEntry: Record<string, unknown> = {
-        status: data.status || before.status,
-        at: new Date().toISOString(),
+        status: afterStatus,
+        at: now.toISOString(),
       };
       if (reasonText) historyEntry.note = reasonText;
-      if (data.technicianId !== undefined) {
-        historyEntry.technicianId = data.technicianId;
+      if (requestedTechProvided) {
+        historyEntry.technicianId = afterTechId;
       }
       historyArr.push(historyEntry);
       updatePayload.statusHistory = JSON.stringify(historyArr);
     }
 
-    // 2. Technician handling and workload synchronization
-    if (data.technicianId !== undefined) {
-      updatePayload.technicianId = data.technicianId;
-      if (data.technicianId) {
-        try {
-          const newTech = await this.technicians.findOne(data.technicianId).catch(() => null);
-          if (newTech) {
-            updatePayload.technicianName = newTech.name;
-            updatePayload.assignedAt = new Date();
-            if (before.technicianId !== data.technicianId) {
-              await this.adjustWorkload(newTech.id, +1);
-            }
-          }
-        } catch (techErr) {
-          console.warn('Could not load technician details:', techErr);
+    // 4. Technician assignment & workload synchronization
+    if (requestedTechProvided) {
+      updatePayload.technicianId = afterTechId;
+      if (afterTechId) {
+        const newTech = await this.technicians.findOne(afterTechId).catch(() => null);
+        if (!newTech) {
+          throw new NotFoundException(`Technician ${afterTechId} not found`);
         }
-
-        // Decrement workload for previous technician if reassigned
-        if (before.technicianId && before.technicianId !== data.technicianId) {
-          await this.adjustWorkload(before.technicianId, -1);
+        updatePayload.technicianName = newTech.name;
+        if (before.technicianId !== afterTechId) {
+          updatePayload.assignedAt = now;
         }
       } else {
         updatePayload.technicianName = null;
@@ -269,46 +415,48 @@ export class SupportTicketsService {
       updatePayload.technicianName = data.technicianName;
     }
 
-    // 3. Status handling
-    if (data.status !== undefined) {
-      updatePayload.status = data.status as SupportTicket['status'];
-      if (data.status === 'resolved' && !before.resolvedAt) {
-        updatePayload.resolvedAt = new Date();
+    // Mathematical workload invariants across assign, unassign, reassign, reopen, resolve, close, cancel:
+    if (before.technicianId && wasActive) {
+      const removedOrFinished =
+        !afterTechId || !willBeActive || before.technicianId !== afterTechId;
+      if (removedOrFinished) {
+        const countAsCompleted =
+          afterStatus === 'resolved' &&
+          (!afterTechId || before.technicianId === afterTechId);
+        await this.decrementWorkload(before.technicianId, countAsCompleted);
       }
-      if (data.status === 'accepted' && !before.acceptedAt) {
-        updatePayload.acceptedAt = new Date();
+    }
+    if (afterTechId && willBeActive) {
+      const newlyActiveForTech =
+        !before.technicianId || !wasActive || before.technicianId !== afterTechId;
+      if (newlyActiveForTech) {
+        await this.adjustWorkload(afterTechId, +1);
+      }
+    }
+
+    // 5. Status handling
+    if (data.status !== undefined || afterStatus !== beforeStatus) {
+      updatePayload.status = afterStatus as SupportTicket['status'];
+      if (afterStatus === 'resolved' && !before.resolvedAt) {
+        updatePayload.resolvedAt = now;
+      }
+      if (afterStatus === 'accepted' && !before.acceptedAt) {
+        updatePayload.acceptedAt = now;
+      }
+      if (['pending', 'open', 'assigned'].includes(afterStatus) && !wasActive) {
+        updatePayload.resolvedAt = null as any;
       }
 
-      // Resolving a water meter request links the device. Registration tickets no longer gate login.
-      if (data.status === 'resolved' && before.status !== 'resolved' && before.customerId) {
-        const isMeterReq =
-          before.type === 'Water Meter Request' ||
-          before.issue?.toLowerCase().includes('water meter');
-        const isRegistration =
-          before.type === 'New Customer Registration' ||
-          before.issue?.toLowerCase().includes('registration');
-
-        if (isMeterReq || isRegistration) {
-          try {
-            const customer = await this.customerRepo.findOneBy({ id: before.customerId });
-            if (customer) {
-              const assignedMeter = (data.deviceId || before.deviceId || customer.meterId)?.trim();
-              const customerUpdates: Partial<Customer> = { accountStatus: 'active' };
-              if (isMeterReq && assignedMeter) {
-                customerUpdates.meterId = assignedMeter;
-                await this.deviceRepo.update({ meterId: assignedMeter }, { customerId: customer.id });
-                updatePayload.deviceId = assignedMeter;
-              }
-              await this.customerRepo.update(customer.id, customerUpdates);
-            }
-          } catch (custErr) {
-            console.warn('Could not update customer on ticket resolution:', custErr);
-          }
+      // Closing legacy registration tickets keeps customer active
+      if (afterStatus === 'resolved' && beforeStatus !== 'resolved' && effectiveCustomerId) {
+        const regTicket = isRegistrationTicket(before);
+        if (regTicket) {
+          await this.customerRepo.update(effectiveCustomerId, { accountStatus: 'active' }).catch(() => null);
         }
       }
     }
 
-    // 4. Whitelisted SupportTicket entity fields only
+    // 6. Whitelisted SupportTicket entity fields only
     if (data.priority !== undefined) updatePayload.priority = data.priority;
     if (data.type !== undefined) updatePayload.type = data.type;
     if (data.issue !== undefined) updatePayload.issue = data.issue;
@@ -317,38 +465,41 @@ export class SupportTicketsService {
     if (data.progressNotes !== undefined) updatePayload.progressNotes = data.progressNotes;
     if (data.rejectionReason !== undefined) updatePayload.rejectionReason = data.rejectionReason;
     if (data.customerAddress !== undefined) updatePayload.customerAddress = data.customerAddress;
-    if (data.deviceId !== undefined) updatePayload.deviceId = data.deviceId;
+    if (data.deviceId !== undefined && updatePayload.deviceId === undefined) {
+      updatePayload.deviceId = data.deviceId;
+    }
 
-    // Execute update with strictly valid entity columns
     await this.repo.update(id, updatePayload);
     const after = await this.repo.findOneBy({ id });
 
-    // 5. Notifications dispatch
-    if (after && (data.technicianId !== undefined || data.status !== undefined) && after.customerId) {
+    // 7. Notifications dispatch (only on actual technician assignment or status change)
+    const techChanged = Boolean(after && after.technicianId && after.technicianId !== before.technicianId);
+    const techUnassigned = Boolean(after && before.technicianId && !after.technicianId);
+    const statusChanged = Boolean(after && after.status !== before.status);
+
+    if (after && after.customerId && (techChanged || techUnassigned || statusChanged)) {
       await this.notifications.create({
         userId: after.customerId,
         audience: 'customer',
-        type: data.technicianId ? 'ticket_assignment' : 'ticket_status',
-        title: data.technicianId ? 'Technician assigned' : 'Ticket status updated',
-        message: data.technicianId
+        type: techChanged ? 'ticket_assignment' : 'ticket_status',
+        title: techChanged ? 'Technician assigned' : 'Ticket status updated',
+        message: techChanged
           ? `${after.technicianName ?? 'A technician'} is assigned to your ticket.`
           : `Your ticket is now ${after.status.replace(/_/g, ' ')}.`,
         relatedId: after.id,
       });
     }
 
-    if (data.technicianId && after?.technicianId) {
+    if (techChanged && after?.technicianId) {
       await this.notifications.create({
         userId: after.technicianId,
         audience: 'technician',
         type: 'ticket_assignment',
-        title: before.technicianId && before.technicianId !== after.technicianId
-          ? 'Ticket reassigned to you'
-          : 'New ticket assigned',
+        title: before.technicianId ? 'Ticket reassigned to you' : 'New ticket assigned',
         message: `${after.type}: ${after.description ?? after.issue}`,
         relatedId: after.id,
       });
-      if (before.technicianId && before.technicianId !== after.technicianId) {
+      if (before.technicianId) {
         await this.notifications.create({
           userId: before.technicianId,
           audience: 'technician',
@@ -358,7 +509,16 @@ export class SupportTicketsService {
           relatedId: after.id,
         });
       }
-    } else if (data.status && after?.technicianId && data.status !== before.status) {
+    } else if (techUnassigned && before.technicianId) {
+      await this.notifications.create({
+        userId: before.technicianId,
+        audience: 'technician',
+        type: 'ticket_status',
+        title: 'Ticket unassigned',
+        message: `Ticket "${after?.type ?? before.type}" was removed from your queue.`,
+        relatedId: before.id,
+      });
+    } else if (statusChanged && after?.technicianId) {
       await this.notifications.create({
         userId: after.technicianId,
         audience: 'technician',
@@ -414,16 +574,10 @@ export class SupportTicketsService {
         .filter(Boolean)
         .join('\n');
 
-      const meterId = (ticket.deviceId || '').trim();
-      if (isMeterInstall && meterId) {
-        await this.customerRepo.update(customerId, {
-          meterId,
-          accountStatus: 'active',
-        });
-        await this.deviceRepo.update(
-          { meterId },
-          { customerId, connectivity: 'ONLINE' },
-        );
+      const device = await this.resolveDeviceForTicket(ticket.deviceId, customerId);
+      if (isMeterInstall && device) {
+        await this.linkCustomerAndDevice(customerId, device, true);
+        ticket.deviceId = device.meterId;
       }
 
       if (ticket.technicianId) {
@@ -529,28 +683,17 @@ export class SupportTicketsService {
       }
       if (!data.notes?.trim()) throw new BadRequestException('Completion notes are required');
 
-      const isMeterInstall =
-        ticket.type === 'Water Meter Request' ||
-        ticket.issue?.toLowerCase().includes('water meter');
+      const isMeterInstall = isMeterInstallTicket(ticket);
       if (isMeterInstall) {
-        let device = ticket.deviceId
-          ? await this.deviceRepo.findOneBy({ meterId: ticket.deviceId })
-          : null;
-        if (!device && ticket.deviceId) {
-          device = await this.deviceRepo.findOneBy({ id: ticket.deviceId });
-        }
-        if (!device && ticket.customerId) {
-          device = await this.deviceRepo.findOneBy({ customerId: ticket.customerId });
-        }
-        if (!device && ticket.customerId) {
-          const customer = await this.customerRepo.findOneBy({ id: ticket.customerId });
-          if (customer?.meterId) {
-            device = await this.deviceRepo.findOneBy({ meterId: customer.meterId });
-          }
-        }
+        const device = await this.resolveDeviceForTicket(ticket.deviceId, ticket.customerId);
         if (!device) {
           throw new BadRequestException(
             'Assign/link a water meter before completing this installation',
+          );
+        }
+        if (device.customerId && ticket.customerId && device.customerId !== ticket.customerId) {
+          throw new ConflictException(
+            `Water meter ${device.meterId} is linked to a different customer`,
           );
         }
         if (device.latitude == null || device.longitude == null) {
@@ -558,6 +701,8 @@ export class SupportTicketsService {
             'Set the meter location before marking the installation complete',
           );
         }
+        // Normalize ticket.deviceId so customer approval always sees canonical meterId.
+        ticket.deviceId = device.meterId;
       }
 
       ticket.status = 'awaiting_customer';
@@ -657,11 +802,14 @@ export class SupportTicketsService {
   }
 
   private async decrementWorkload(technicianId: string, completed: boolean) {
-    const technician = await this.technicians.findOne(technicianId);
-    await this.technicians.update(technicianId, {
-      currentJobCount: Math.max(0, (technician.currentJobCount ?? 0) - 1),
-      completedRepairs: technician.completedRepairs + (completed ? 1 : 0),
-    });
+    const technician = await this.technicians.findOne(technicianId).catch(() => null);
+    if (!technician) return;
+    await this.technicians
+      .update(technicianId, {
+        currentJobCount: Math.max(0, (technician.currentJobCount ?? 0) - 1),
+        completedRepairs: (technician.completedRepairs ?? 0) + (completed ? 1 : 0),
+      })
+      .catch(() => null);
   }
 
   count() {

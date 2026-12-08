@@ -224,21 +224,234 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _forgotPassword() async {
-    final email = _emailController.text.trim();
-    if (email.isEmpty || !email.contains('@')) {
-      setState(() => _error = 'Enter your email first, then choose Forgot Password.');
-      return;
-    }
-    try {
-      await widget.authService.forgotPassword(email);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-              content: Text('If the account exists, reset instructions will be sent shortly.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    final resetEmailCtrl = TextEditingController(text: _emailController.text.trim());
+    final tokenCtrl = TextEditingController();
+    final newPassCtrl = TextEditingController();
+    final confirmPassCtrl = TextEditingController();
+
+    bool stepHasToken = false;
+    bool busy = false;
+    bool obscureNew = true;
+    String? dialogError;
+    String? infoBanner;
+
+    final didReset = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          Future<void> sendEmail() async {
+            final email = resetEmailCtrl.text.trim();
+            if (email.isEmpty || !email.contains('@')) {
+              setDialogState(() => dialogError = 'Enter a valid email address.');
+              return;
+            }
+            setDialogState(() {
+              busy = true;
+              dialogError = null;
+            });
+            try {
+              await widget.authService.forgotPassword(email);
+              if (!ctx.mounted) return;
+              setDialogState(() {
+                busy = false;
+                stepHasToken = true;
+                infoBanner =
+                    'If an account exists for $email, check your inbox for the reset token.';
+              });
+            } catch (e) {
+              if (!ctx.mounted) return;
+              setDialogState(() {
+                busy = false;
+                dialogError = e.toString().replaceFirst('Exception: ', '');
+              });
+            }
+          }
+
+          Future<void> submitReset() async {
+            final token = tokenCtrl.text.trim();
+            final newPass = newPassCtrl.text;
+            final confirmPass = confirmPassCtrl.text;
+
+            if (token.isEmpty) {
+              setDialogState(() => dialogError = 'Paste the reset token from your email.');
+              return;
+            }
+            if (newPass.length < 6) {
+              setDialogState(() => dialogError = 'Password must be at least 6 characters.');
+              return;
+            }
+            if (newPass != confirmPass) {
+              setDialogState(() => dialogError = 'Passwords do not match.');
+              return;
+            }
+
+            setDialogState(() {
+              busy = true;
+              dialogError = null;
+            });
+            try {
+              await widget.authService.resetPassword(
+                token: token,
+                newPassword: newPass,
+              );
+              if (!ctx.mounted) return;
+              Navigator.of(ctx).pop(true);
+            } catch (e) {
+              if (!ctx.mounted) return;
+              setDialogState(() {
+                busy = false;
+                dialogError = e.toString().replaceFirst('Exception: ', '');
+              });
+            }
+          }
+
+          return AlertDialog(
+            title: Text(
+              stepHasToken ? 'Reset Password' : 'Forgot Password',
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!stepHasToken) ...[
+                    const Text(
+                      'Enter your account email and we will send a password reset token.',
+                      style: TextStyle(fontSize: 13, color: Color(0xFF475569)),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: resetEmailCtrl,
+                      keyboardType: TextInputType.emailAddress,
+                      decoration: const InputDecoration(
+                        labelText: 'Email Address',
+                        border: OutlineInputBorder(),
+                        prefixIcon: Icon(Icons.email_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => setDialogState(() {
+                                  stepHasToken = true;
+                                  dialogError = null;
+                                }),
+                        child: const Text('Already have a token?'),
+                      ),
+                    ),
+                  ] else ...[
+                    if (infoBanner != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE6F7F2),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          infoBanner!,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            color: Color(0xFF14533F),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    TextField(
+                      controller: tokenCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Reset Token',
+                        hintText: 'Paste token from email',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: newPassCtrl,
+                      obscureText: obscureNew,
+                      decoration: InputDecoration(
+                        labelText: 'New Password',
+                        border: const OutlineInputBorder(),
+                        suffixIcon: IconButton(
+                          icon: Icon(
+                            obscureNew ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                          ),
+                          onPressed: () => setDialogState(() => obscureNew = !obscureNew),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: confirmPassCtrl,
+                      obscureText: obscureNew,
+                      decoration: const InputDecoration(
+                        labelText: 'Confirm Password',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => setDialogState(() {
+                                  stepHasToken = false;
+                                  dialogError = null;
+                                }),
+                        child: const Text('Request another email'),
+                      ),
+                    ),
+                  ],
+                  if (dialogError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      dialogError!,
+                      style: const TextStyle(color: Color(0xFFDC2626), fontSize: 12.5),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: busy ? null : (stepHasToken ? submitReset : sendEmail),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF1E6B52),
+                ),
+                child: Text(
+                  busy
+                      ? 'Please wait…'
+                      : (stepHasToken ? 'Update Password' : 'Send Reset Email'),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    resetEmailCtrl.dispose();
+    tokenCtrl.dispose();
+    newPassCtrl.dispose();
+    confirmPassCtrl.dispose();
+
+    if (didReset == true && mounted) {
+      _passwordController.clear();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Password reset! Sign in with your new password.'),
+        ),
+      );
     }
   }
 

@@ -1261,6 +1261,36 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
               label: const Text('Start work'),
             ),
             const SizedBox(height: 8),
+            if (_isMeterInstall && _deviceSnapshot?.connectivity != 'ONLINE') ...[
+              FilledButton.icon(
+                onPressed: _loading
+                    ? null
+                    : () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        setState(() => _loading = true);
+                        try {
+                          await widget.repo.activateMeter(_ticket.id);
+                          if (mounted) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                  content: Text('Water meter activated for usage')),
+                            );
+                            await _loadDevice();
+                          }
+                        } catch (error) {
+                          if (mounted) {
+                            messenger.showSnackBar(
+                                SnackBar(content: Text('$error')));
+                          }
+                        } finally {
+                          if (mounted) setState(() => _loading = false);
+                        }
+                      },
+                icon: const Icon(Icons.power_settings_new),
+                label: const Text('Activate water meter'),
+              ),
+              const SizedBox(height: 8),
+            ],
             if (!_deviceLoading && _isMeterInstall && !_hasMeterLocation) ...[
               Container(
                 width: double.infinity,
@@ -1284,7 +1314,7 @@ class _TechnicianTicketDetailState extends State<TechnicianTicketDetail> {
             ),
           ],
           if (status == 'in_progress') ...[
-            if (_isMeterInstall) ...[
+            if (_isMeterInstall && _deviceSnapshot?.connectivity != 'ONLINE') ...[
               FilledButton.icon(
                 onPressed: _loading
                     ? null

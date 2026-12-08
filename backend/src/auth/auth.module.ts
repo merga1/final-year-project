@@ -12,6 +12,7 @@ import { CustomersModule } from '../customers/customers.module';
 import { TechniciansModule } from '../technicians/technicians.module';
 import { DevicesModule } from '../devices/devices.module';
 import { SupportTicketsModule } from '../support-tickets/support-tickets.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { getJwtSecret, JWT_EXPIRES_IN_SECONDS } from '../config/env';
 
 @Module({
@@ -22,6 +23,7 @@ import { getJwtSecret, JWT_EXPIRES_IN_SECONDS } from '../config/env';
     TechniciansModule,
     DevicesModule,
     SupportTicketsModule,
+    NotificationsModule,
     JwtModule.register({
       secret: getJwtSecret(),
       signOptions: { expiresIn: JWT_EXPIRES_IN_SECONDS },

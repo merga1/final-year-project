@@ -15,6 +15,7 @@ const STATUS_LABELS: Record<string, string> = {
   awaiting_customer: 'Awaiting Customer',
   resolved: 'Resolved',
   closed: 'Closed',
+  cancelled: 'Cancelled',
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -26,6 +27,7 @@ const STATUS_CLASS: Record<string, string> = {
   awaiting_customer: 'status-badge status-warn',
   resolved: 'status-badge status-ok',
   closed: 'status-badge status-muted',
+  cancelled: 'status-badge status-danger',
 };
 
 function PriorityBadge({ priority }: { priority: string }) {
@@ -101,7 +103,7 @@ function formatTicketDate(dateStr?: string | null) {
   }
 }
 
-const ALL_STATUSES = ['all', 'pending', 'assigned', 'in_progress', 'awaiting_customer', 'resolved', 'closed'];
+const ALL_STATUSES = ['all', 'pending', 'assigned', 'in_progress', 'awaiting_customer', 'resolved', 'closed', 'cancelled'];
 
 export function TicketsClient({
   tickets,
@@ -157,7 +159,7 @@ export function TicketsClient({
     if (typeFilter !== 'all') {
       if (typeFilter === 'Water Meter Request' && !(typ.includes('water meter') || iss.includes('water meter'))) return false;
       if (typeFilter === 'New Customer Registration' && !(typ.includes('registration') || iss.includes('registration'))) return false;
-      if (typeFilter === 'sensor' && !typ.includes('sensor')) return false;
+      if (typeFilter === 'sensor' && !typ.includes('sensor') && !typ.includes('quality') && !typ.includes('maintenance') && !typ.includes('discrepancy')) return false;
       if (typeFilter === 'valve' && !typ.includes('valve')) return false;
       if (typeFilter === 'leak' && !typ.includes('leak')) return false;
       if (typeFilter === 'billing' && !typ.includes('bill')) return false;
@@ -177,7 +179,7 @@ export function TicketsClient({
     : scopedTickets.filter(t => normalizeStatus(t.status) === statusFilter);
 
   const counts: Record<string, number> = { all: scopedTickets.length };
-  for (const s of ['pending', 'assigned', 'in_progress', 'awaiting_customer', 'resolved', 'closed']) {
+  for (const s of ['pending', 'assigned', 'in_progress', 'awaiting_customer', 'resolved', 'closed', 'cancelled']) {
     counts[s] = scopedTickets.filter(t => normalizeStatus(t.status) === s).length;
   }
 

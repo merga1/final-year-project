@@ -17,23 +17,39 @@ export default async function AlertsPage() {
       getSupportTickets(token).catch(() => []),
     ]);
 
-    const deviceMap = new Map((devices || []).map((d: any) => [d.meterId ?? d.id, d]));
+    const deviceMap = new Map<string, any>();
+    for (const d of devices || []) {
+      if (d.meterId) deviceMap.set(d.meterId, d);
+      if (d.id) deviceMap.set(d.id, d);
+    }
     const customerMap = new Map((customers || []).map((c: any) => [c.id, c]));
+    const ticketById = new Map((tickets || []).map((t: any) => [t.id, t]));
 
     const enriched = (alerts || []).map((a: any) => {
-      const dev = deviceMap.get(a.meterId ?? a.deviceId);
-      const cust = dev?.customerId ? customerMap.get(dev.customerId) : null;
-      // Check if there is an active support ticket for this device
-      const matchingTicket = (tickets || []).find((t: any) =>
-        (t.deviceId === (a.meterId ?? a.deviceId) || t.customerId === dev?.customerId) &&
-        !['resolved', 'closed'].includes((t.status ?? '').toLowerCase())
-      );
+      const dev = deviceMap.get(a.meterId) ?? deviceMap.get(a.deviceId);
+      const effectiveCustomerId = a.customerId ?? dev?.customerId ?? null;
+      const cust = effectiveCustomerId ? customerMap.get(effectiveCustomerId) : null;
+
+      // Prefer the persisted escalatedTicketId, then fall back to an active ticket on the same meter.
+      const escalatedTicket = a.escalatedTicketId ? ticketById.get(a.escalatedTicketId) : null;
+      const matchingTicket =
+        escalatedTicket && (escalatedTicket.status ?? '').toLowerCase() !== 'cancelled'
+          ? escalatedTicket
+          : (tickets || []).find((t: any) => {
+              const status = (t.status ?? '').toLowerCase();
+              if (['resolved', 'closed', 'cancelled'].includes(status)) return false;
+              const matchesMeter = Boolean(
+                (a.meterId && t.deviceId === a.meterId) || (a.deviceId && t.deviceId === a.deviceId),
+              );
+              const matchesCust = Boolean(effectiveCustomerId && t.customerId === effectiveCustomerId);
+              return matchesMeter || matchesCust;
+            });
 
       return {
         ...a,
-        zone: dev?.zone || null,
-        customerId: dev?.customerId || null,
-        customerName: cust?.name || null,
+        zone: dev?.zone || a.zone || null,
+        customerId: effectiveCustomerId,
+        customerName: cust?.name || a.customerName || null,
         linkedTicket: matchingTicket ? {
           id: matchingTicket.id,
           status: matchingTicket.status,

@@ -7,6 +7,7 @@ import { Customer } from '../customers/customer.entity';
 import { Technician } from '../technicians/technician.entity';
 import { NotificationsService } from './notifications.service';
 import { NotificationDispatcherService } from './notification-dispatcher.service';
+import { EmailSenderService } from './email-sender.service';
 import { NotificationsController } from './notifications.controller';
 
 @Module({
@@ -20,7 +21,7 @@ import { NotificationsController } from './notifications.controller';
     ]),
   ],
   controllers: [NotificationsController],
-  providers: [NotificationsService, NotificationDispatcherService],
-  exports: [NotificationsService, NotificationDispatcherService],
+  providers: [NotificationsService, NotificationDispatcherService, EmailSenderService],
+  exports: [NotificationsService, NotificationDispatcherService, EmailSenderService],
 })
 export class NotificationsModule {}

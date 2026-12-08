@@ -58,6 +58,7 @@ class SupportTicket {
     required this.createdAt,
     this.type = 'Sensor Issue',
     this.description = '',
+    this.deviceId,
     this.technicianId,
     this.technicianName,
     this.customerAddress = '',
@@ -77,6 +78,7 @@ class SupportTicket {
   final String createdAt;
   final String type;
   final String description;
+  final String? deviceId;
   final String? technicianId;
   final String? technicianName;
   final String customerAddress;
@@ -97,6 +99,7 @@ class SupportTicket {
       createdAt: j['createdAt'] as String? ?? DateTime.now().toIso8601String(),
       type: j['type'] as String? ?? 'Sensor Issue',
       description: j['description'] as String? ?? (j['issue'] as String? ?? ''),
+      deviceId: j['deviceId']?.toString() ?? j['meterId']?.toString(),
       technicianId: j['technicianId'] as String?,
       technicianName: j['technicianName'] as String?,
       customerAddress: j['customerAddress'] as String? ?? '',

@@ -465,6 +465,13 @@ class _TicketDetailScreenState extends State<_TicketDetailScreen> {
                           : _ticket.issue,
                       style: const TextStyle(fontSize: 14, height: 1.4),
                     ),
+                    if (_ticket.deviceId != null && _ticket.deviceId!.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      const _DetailLabel('Water meter'),
+                      Text(_ticket.deviceId!,
+                          style: const TextStyle(
+                              fontSize: 14, fontWeight: FontWeight.w700)),
+                    ],
                     if (_ticket.customerAddress.isNotEmpty) ...[
                       const SizedBox(height: 14),
                       const _DetailLabel('Service address'),
@@ -556,6 +563,19 @@ class _TicketDetailScreenState extends State<_TicketDetailScreen> {
                 icon: const Icon(Icons.report_gmailerrorred_outlined),
                 label: const Text('Reject & send back'),
               ),
+            ] else if (status == 'cancelled') ...[
+              const SizedBox(height: 18),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Text(
+                  'This support ticket has been cancelled.',
+                  style: TextStyle(fontSize: 12.5, color: Color(0xFF991B1B)),
+                ),
+              ),
             ] else ...[
               const SizedBox(height: 18),
               Container(
@@ -584,6 +604,29 @@ class _Timeline extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (status == 'cancelled') {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEE2E2),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: const Row(
+          children: [
+            Icon(Icons.cancel_outlined, size: 18, color: Color(0xFFDC2626)),
+            SizedBox(width: 8),
+            Text(
+              'Ticket cancelled',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF991B1B),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     const steps = [
       'open',
       'assigned',
@@ -767,8 +810,9 @@ class _CreateTicketScreenState extends State<_CreateTicketScreen> {
       }
     } catch (e) {
       if (mounted) {
+        final msg = e.toString().replaceFirst('Exception: ', '');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to submit ticket: $e')),
+          SnackBar(content: Text(msg)),
         );
       }
     } finally {
@@ -933,6 +977,8 @@ Color _supportStatusColor(String status) {
       return const Color(0xFF64748B);
     case 'awaiting customer':
       return const Color(0xFFD97706);
+    case 'cancelled':
+      return const Color(0xFFDC2626);
     default:
       return const Color(0xFF64748B);
   }

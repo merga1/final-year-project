@@ -10,6 +10,8 @@ import { AlertsService } from './alerts.service';
 import { AlertsController } from './alerts.controller';
 import { AnomalyService } from './anomaly.service';
 import { AnomalyController } from './anomaly.controller';
+import { TechniciansModule } from '../technicians/technicians.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [
@@ -21,6 +23,8 @@ import { AnomalyController } from './anomaly.controller';
       DeviceReading,
       SupportTicket,
     ]),
+    TechniciansModule,
+    NotificationsModule,
   ],
   controllers: [AlertsController, AnomalyController],
   providers: [AlertsService, AnomalyService],

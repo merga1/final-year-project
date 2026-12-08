@@ -17,6 +17,7 @@ import { TechniciansService } from '../technicians/technicians.service';
 import { DevicesService } from '../devices/devices.service';
 import { SupportTicketsService } from '../support-tickets/support-tickets.service';
 import { AuditService } from '../audit/audit.service';
+import { EmailSenderService } from '../notifications/email-sender.service';
 import { RefreshSession } from './refresh-session.entity';
 import { PasswordResetToken } from './password-reset-token.entity';
 import { RegisterMeterRequestDto } from './dto/auth.dto';
@@ -39,6 +40,97 @@ function sha256(raw: string): string {
   return crypto.createHash('sha256').update(raw).digest('hex');
 }
 
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getPasswordResetBaseUrl(): string {
+  const configured =
+    process.env.PASSWORD_RESET_URL_BASE?.trim() ||
+    process.env.ADMIN_APP_URL?.trim() ||
+    process.env.FRONTEND_URL?.trim() ||
+    'http://localhost:3000';
+  return configured.replace(/\/+$/, '');
+}
+
+function buildPasswordResetEmail(params: {
+  name?: string | null;
+  role: string;
+  rawToken: string;
+  ttlMinutes: number;
+}) {
+  const displayName = params.name?.trim() || 'there';
+  const roleLabel =
+    params.role === 'admin'
+      ? 'Administrator'
+      : params.role === 'technician'
+        ? 'Technician'
+        : 'Customer';
+  const resetLink = `${getPasswordResetBaseUrl()}/reset-password?token=${encodeURIComponent(params.rawToken)}`;
+
+  const text = [
+    `Hello ${displayName},`,
+    '',
+    `We received a request to reset the password for your AquaSense ${roleLabel} account.`,
+    '',
+    `Reset your password in the browser using this link (valid for ${params.ttlMinutes} minutes):`,
+    resetLink,
+    '',
+    `Or paste this reset token in the AquaSense mobile app or web reset screen:`,
+    params.rawToken,
+    '',
+    'If you did not request a password reset, you can safely ignore this email.',
+  ].join('\n');
+
+  const safeName = escapeHtml(displayName);
+  const safeRole = escapeHtml(roleLabel);
+  const safeLink = escapeHtml(resetLink);
+  const safeToken = escapeHtml(params.rawToken);
+
+  const html = `
+<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#f8fafc;color:#0f172a;">
+  <div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:28px;">
+    <div style="font-size:20px;font-weight:800;color:#1e6b52;margin-bottom:6px;">AquaSense Smart Water</div>
+    <div style="font-size:12px;font-weight:700;letter-spacing:0.06em;color:#64748b;text-transform:uppercase;margin-bottom:20px;">Password Reset Request</div>
+    <p style="margin:0 0 14px;font-size:15px;line-height:1.5;">Hello ${safeName},</p>
+    <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#334155;">
+      We received a request to reset the password for your AquaSense <strong>${safeRole}</strong> account.
+      This reset request expires in <strong>${params.ttlMinutes} minutes</strong> and can only be used once.
+    </p>
+    <p style="margin:0 0 20px;">
+      <a href="${safeLink}" style="display:inline-block;background:#1e6b52;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 22px;border-radius:10px;">
+        Reset Password
+      </a>
+    </p>
+    <p style="margin:0 0 8px;font-size:13px;color:#475569;">
+      Using the mobile app or resetting manually? Copy and paste this reset token:
+    </p>
+    <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;font-family:monospace;font-size:12px;word-break:break-all;color:#0f172a;margin-bottom:18px;">
+      ${safeToken}
+    </div>
+    <p style="margin:0;font-size:12px;line-height:1.5;color:#64748b;">
+      If the button above does not open, copy this link into your browser:<br />
+      <a href="${safeLink}" style="color:#1e6b52;word-break:break-all;">${safeLink}</a>
+    </p>
+    <hr style="border:none;border-top:1px solid #e2e8f0;margin:20px 0;" />
+    <p style="margin:0;font-size:12px;color:#94a3b8;">
+      If you did not request a password reset, you can safely ignore this email. Your existing password remains unchanged.
+    </p>
+  </div>
+</div>`.trim();
+
+  return {
+    subject: 'AquaSense Password Reset Request',
+    text,
+    html,
+  };
+}
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -52,6 +144,7 @@ export class AuthService {
     @InjectRepository(PasswordResetToken)
     private readonly resetRepo: Repository<PasswordResetToken>,
     @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly emailSender?: EmailSenderService,
   ) {}
 
   private async issueSession(
@@ -428,8 +521,8 @@ export class AuthService {
   }
 
   /**
-   * Creates a single-use hashed reset token with 30-min expiry without disclosing whether the email exists.
-   * Outbound email/SMS dispatch attaches in Phase 2 NotificationDispatcher.
+   * Creates a single-use hashed reset token with 30-min expiry and sends reset
+   * instructions by email without disclosing whether the email exists.
    */
   async forgotPassword(email: string) {
     const normalized = email?.trim().toLowerCase();
@@ -440,16 +533,49 @@ export class AuthService {
       const role = customer ? (customer.role || 'customer') : technician ? 'technician' : null;
 
       if (account && role && account.accountStatus !== 'suspended') {
+        const now = new Date();
+        // Ensure any earlier unused reset tokens for this account are superseded.
+        await this.resetRepo.update(
+          { userId: account.id, role, usedAt: IsNull() },
+          { usedAt: now },
+        );
+
         const rawToken = crypto.randomBytes(32).toString('hex');
         await this.resetRepo.save(
           this.resetRepo.create({
             userId: account.id,
             role,
             tokenHash: sha256(rawToken),
-            expiresAt: new Date(Date.now() + RESET_TOKEN_TTL_MS),
+            expiresAt: new Date(now.getTime() + RESET_TOKEN_TTL_MS),
             usedAt: null,
           }),
         );
+
+        const mail = buildPasswordResetEmail({
+          name: account.name,
+          role,
+          rawToken,
+          ttlMinutes: Math.round(RESET_TOKEN_TTL_MS / 60_000),
+        });
+        const sendResult = this.emailSender
+          ? await this.emailSender.sendMail({
+              to: account.email,
+              subject: mail.subject,
+              text: mail.text,
+              html: mail.html,
+            })
+          : null;
+
+        await this.audit?.record({
+          actor: `${role}:${account.id}`,
+          action: 'PASSWORD_RESET_REQUESTED',
+          category: 'SECURITY',
+          targetEntity: account.id,
+          details: sendResult
+            ? `Email dispatch (${sendResult.provider}): ${sendResult.ok ? 'sent' : sendResult.error || 'skipped'}`
+            : 'Reset token issued (no email transport injected)',
+          status: sendResult && !sendResult.ok && !sendResult.skipped ? 'FAILED' : 'SUCCESS',
+        });
       }
     }
 

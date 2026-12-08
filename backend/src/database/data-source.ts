@@ -95,7 +95,9 @@ export function pgSslOption() {
 
 export function buildDataSourceOptions(): DataSourceOptions {
   const dbUrl = clean(process.env.DATABASE_URL) ?? clean(process.env.POSTGRES_URL);
-  const migrations = [path.join(__dirname, 'migrations/*{.ts,.js}')];
+  const migrations = [
+    path.join(__dirname, __filename.endsWith('.js') ? 'migrations/*.js' : 'migrations/*.ts'),
+  ];
 
   if (dbUrl) {
     return {

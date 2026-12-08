@@ -21,6 +21,11 @@ const EMPTY_GIS = {
   unplotted: [],
   alerts: [],
   technicians: [],
+  sources: [],
+  reservoirs: [],
+  pumps: [],
+  pipelines: [],
+  leaks: [],
 };
 
 export default async function GisPage() {

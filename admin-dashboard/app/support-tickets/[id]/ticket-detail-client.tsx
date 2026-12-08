@@ -14,6 +14,7 @@ const STATUS_LABELS: Record<string, string> = {
   awaiting_customer: 'Awaiting Customer',
   resolved: 'Resolved',
   closed: 'Closed',
+  cancelled: 'Cancelled',
 };
 
 const STATUS_CLASS: Record<string, string> = {
@@ -25,6 +26,7 @@ const STATUS_CLASS: Record<string, string> = {
   awaiting_customer: 'status-badge status-warn',
   resolved: 'status-badge status-ok',
   closed: 'status-badge status-muted',
+  cancelled: 'status-badge status-danger',
 };
 
 export function TicketDetailClient({
@@ -74,7 +76,7 @@ export function TicketDetailClient({
   const detailsMatch = ticket.description?.match(/Additional details:\s*([^\n\r]+)/i);
   const extraDetails = detailsMatch?.[1]?.trim();
 
-  async function patchTicket(data: any) {
+  async function patchTicket(data: any): Promise<boolean> {
     setLoading(true);
     setError('');
     setSuccess('');
@@ -90,8 +92,10 @@ export function TicketDetailClient({
       setSuccess('Action completed successfully.');
       setReassignReason('');
       router.refresh();
+      return true;
     } catch (err: any) {
       setError(err?.message || 'Action failed. Please try again.');
+      return false;
     } finally {
       setLoading(false);
     }
@@ -115,44 +119,27 @@ export function TicketDetailClient({
       return;
     }
     if (!confirm(`Link meter ${selectedMeter} and assign the technician for installation?`)) return;
-    setLoading(true);
-    setError('');
-    setSuccess('');
-    try {
-      if (ticket.customerId) {
-        const res = await adminProxyFetch(`/api/admin/customers/${ticket.customerId}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ meterId: selectedMeter, accountStatus: 'active' }),
-        });
-        if (!res.ok) {
-          const d = await res.json().catch(() => ({}));
-          throw new Error(d.message || 'Failed to link meter to customer');
-        }
-      }
-      const tech = technicians.find((item: any) => item.id === selectedTech);
-      const techName = tech
-        ? (tech.name ?? `${tech.firstName ?? ''} ${tech.lastName ?? ''}`.trim())
-        : undefined;
-      await patchTicket({
-        status: 'assigned',
-        deviceId: selectedMeter,
-        technicianId: selectedTech,
-        technicianName: techName,
-        notes: `Meter ${selectedMeter} linked; technician assigned for installation`,
-      });
+    const tech = technicians.find((item: any) => item.id === selectedTech);
+    const techName = tech
+      ? (tech.name ?? `${tech.firstName ?? ''} ${tech.lastName ?? ''}`.trim())
+      : undefined;
+    const ok = await patchTicket({
+      status: 'assigned',
+      deviceId: selectedMeter,
+      technicianId: selectedTech,
+      technicianName: techName,
+      notes: `Meter ${selectedMeter} linked; technician assigned for installation`,
+    });
+    if (ok) {
       setSuccess(`Meter ${selectedMeter} linked and technician assigned. Waiting for installation.`);
-      router.refresh();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to assign meter and technician');
-    } finally {
-      setLoading(false);
     }
   }
 
   const canAssign = status === 'pending';
-  const canReassign = status === 'assigned' || status === 'in_progress';
+  const canReassign = status === 'assigned' || status === 'in_progress' || status === 'awaiting_customer';
   const canClose = status === 'resolved';
-  const canReopen = status === 'closed';
+  const canReopen = status === 'closed' || status === 'cancelled';
+  const canCancel = status === 'pending' || status === 'assigned' || status === 'in_progress';
 
   const assignedTech = technicians.find(t => t.id === ticket.technicianId);
   const assignedTechName = assignedTech
@@ -343,8 +330,8 @@ export function TicketDetailClient({
                       const id = d.meterId ?? d.id;
                       const isInUse = Boolean(d.customerId && d.customerId !== ticket.customerId);
                       return (
-                        <option key={id} value={id}>
-                          {id} {isInUse ? '(In Use)' : '✓ (Available)'}
+                        <option key={id} value={id} disabled={isInUse}>
+                          {id} {isInUse ? '(In Use — Unavailable)' : '✓ (Available)'}
                         </option>
                       );
                     })}
@@ -486,6 +473,29 @@ export function TicketDetailClient({
                 onClick={() => patchTicket({ status: 'closed' })}
               >
                 {loading ? 'Closing...' : 'Confirm & Close Ticket'}
+              </button>
+            </div>
+          )}
+
+          {/* Cancel Ticket Card */}
+          {canCancel && (
+            <div className="detail-card">
+              <h3 className="detail-card-subtitle">Cancel Ticket</h3>
+              <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '8px 0 16px' }}>
+                Cancel this ticket if it was submitted in error or is no longer required.
+              </p>
+              <button
+                type="button"
+                className="btn-outline-gray"
+                style={{ width: '100%', padding: '10px', color: '#dc2626', borderColor: '#fca5a5' }}
+                disabled={loading}
+                onClick={() => {
+                  if (confirm('Cancel this support ticket?')) {
+                    patchTicket({ status: 'cancelled', technicianId: null, notes: 'Cancelled by Admin' });
+                  }
+                }}
+              >
+                {loading ? 'Updating...' : 'Cancel Ticket'}
               </button>
             </div>
           )}

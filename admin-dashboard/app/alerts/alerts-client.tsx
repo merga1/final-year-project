@@ -103,16 +103,16 @@ function SeverityBadge({ severity }: { severity: string }) {
       </span>
     );
   }
-  if (s === 'medium') {
+  if (s === 'warning' || s === 'medium') {
     return (
       <span className="status-badge status-warn" style={{ fontWeight: 600 }}>
         <span style={{ display: 'inline-block', width: 6, height: 6, borderRadius: '50%', backgroundColor: '#d97706', marginRight: 5 }} />
-        Medium
+        {s === 'warning' ? 'Warning' : 'Medium'}
       </span>
     );
   }
   return (
-    <span className="status-badge status-muted" style={{ fontWeight: 600 }}>
+    <span className="status-badge status-info" style={{ fontWeight: 600 }}>
       {s.charAt(0).toUpperCase() + s.slice(1)}
     </span>
   );
@@ -197,13 +197,18 @@ export function AlertsClient({
     if (ackFilter === 'ack' && !isAck) return false;
 
     const sev = (a.severity ?? 'warning').toLowerCase();
-    if (severityFilter !== 'all' && sev !== severityFilter) return false;
+    if (severityFilter !== 'all') {
+      if (severityFilter === 'warning' && sev !== 'warning' && sev !== 'medium' && sev !== 'high') return false;
+      else if (severityFilter !== 'warning' && sev !== severityFilter) return false;
+    }
 
     const t = (a.type ?? a.alertType ?? '').toLowerCase();
     if (typeFilter !== 'all') {
       if (typeFilter === 'water_quality' && !t.includes('turbid') && !t.includes('quality')) return false;
       if (typeFilter === 'high_flow' && !t.includes('flow') && !t.includes('usage')) return false;
       if (typeFilter === 'leak' && !t.includes('leak')) return false;
+      if (typeFilter === 'suspicious' && !t.includes('suspicious') && !t.includes('tamper')) return false;
+      if (typeFilter === 'valve' && !t.includes('valve')) return false;
       if (typeFilter === 'battery' && !t.includes('battery')) return false;
       if (typeFilter === 'offline' && !t.includes('offline')) return false;
     }
@@ -304,48 +309,41 @@ export function AlertsClient({
         (dispatchModalAlert.meterId ? `Meter ${dispatchModalAlert.meterId}` : 'Unassigned Meter');
 
       const payload: Record<string, any> = {
-        customerName: custName,
-        deviceId: dispatchModalAlert.meterId ?? dispatchModalAlert.deviceId,
         type: ticketType,
         issue: ticketIssue,
         subject: ticketIssue,
         description: ticketDescription,
         priority: ticketPriority,
         technicianId: selectedTechId || null,
-        technicianName: tech ? tech.name : null,
-        status: selectedTechId ? 'assigned' : 'pending',
+        notes: ticketDescription,
+        autoAcknowledge: autoAcknowledgeAlert,
       };
-      if (custId) payload.customerId = custId;
 
-      const res = await adminProxyFetch('/api/admin/support-tickets', {
+      const res = await adminProxyFetch(`/api/admin/alerts/${dispatchModalAlert.id}/escalate`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
 
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.message || 'Failed to create support ticket');
+        throw new Error(errData.message || 'Failed to escalate alert into support ticket');
       }
 
-      const newTicket = await res.json();
+      const escalated = await res.json();
+      const newTicket = escalated.ticket ?? escalated;
+      const updatedAlert = escalated.alert;
 
-      // If auto-acknowledge is checked, acknowledge the alert
-      if (autoAcknowledgeAlert && !dispatchModalAlert.acknowledged) {
-        await adminProxyFetch(`/api/admin/alerts/${dispatchModalAlert.id}/acknowledge`, {
-          method: 'PATCH',
-        }).catch(() => {});
-      }
-
-      // Update local state to link ticket and update alert status
+      // Update local state to link persisted escalated ticket and acknowledgment state
       setLocalAlerts(prev => prev.map(item => {
         if (item.id === dispatchModalAlert.id) {
           return {
             ...item,
-            acknowledged: autoAcknowledgeAlert ? true : item.acknowledged,
+            acknowledged: updatedAlert?.acknowledged ?? (autoAcknowledgeAlert ? true : item.acknowledged),
+            escalatedTicketId: newTicket.id,
             linkedTicket: {
               id: newTicket.id,
               status: newTicket.status,
-              technicianName: newTicket.technicianName,
+              technicianName: newTicket.technicianName ?? tech?.name ?? null,
             },
           };
         }
@@ -486,8 +484,8 @@ export function AlertsClient({
           >
             <option value="all">All Severities</option>
             <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
+            <option value="warning">Warning</option>
+            <option value="info">Info</option>
           </select>
 
           {/* Anomaly Type */}
@@ -499,8 +497,10 @@ export function AlertsClient({
           >
             <option value="all">All Anomaly Types</option>
             <option value="leak">Pipe Leak</option>
-            <option value="water_quality">Water Quality (Turbidity)</option>
+            <option value="water_quality">Water Quality</option>
             <option value="high_flow">High Flow / Usage</option>
+            <option value="suspicious">Suspicious Reading</option>
+            <option value="valve">Valve Fault</option>
             <option value="battery">Low Battery</option>
             <option value="offline">Meter Offline</option>
           </select>

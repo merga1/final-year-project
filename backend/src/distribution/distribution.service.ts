@@ -1,11 +1,13 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
+import { RoadRoutedPipelinesAndLaterals1710000015000 } from '../database/migrations/1710000015000-RoadRoutedPipelinesAndLaterals';
 import { WaterSource, WaterSourceStatus, WaterSourceType } from './water-source.entity';
 import { WaterSourceLog, VolumeEntryMode } from './water-source-log.entity';
 import { Reservoir, ReservoirStatus } from './reservoir.entity';
@@ -49,6 +51,9 @@ function deriveReservoirStatus(
 
 @Injectable()
 export class DistributionService {
+  private readonly logger = new Logger(DistributionService.name);
+  private pipelineSchemaChecked = false;
+
   constructor(
     @InjectRepository(WaterSource) private readonly sourceRepo: Repository<WaterSource>,
     @InjectRepository(WaterSourceLog) private readonly sourceLogRepo: Repository<WaterSourceLog>,
@@ -421,10 +426,43 @@ export class DistributionService {
     return { pump, log: saved };
   }
 
+  private async ensurePipelineSchema(): Promise<boolean> {
+    if (this.pipelineSchemaChecked) return false;
+    this.pipelineSchemaChecked = true;
+    const connection = this.pipelineRepo.manager?.connection;
+    if (!connection?.createQueryRunner) return false;
+    const qr = connection.createQueryRunner();
+    try {
+      await qr.connect();
+      await new RoadRoutedPipelinesAndLaterals1710000015000().up(qr);
+      return true;
+    } catch (err: any) {
+      this.logger.warn(`Auto-repair of pipeline schema failed: ${err?.message ?? err}`);
+      return false;
+    } finally {
+      await qr.release().catch(() => undefined);
+    }
+  }
+
+  private async findPipelinesSafe(order?: any): Promise<DistributionPipeline[]> {
+    try {
+      return await this.pipelineRepo.find(order ? { order } : undefined);
+    } catch (err: any) {
+      const msg = String(err?.message ?? '').toLowerCase();
+      if (msg.includes('does not exist') || msg.includes('no such column')) {
+        const repaired = await this.ensurePipelineSchema();
+        if (repaired) {
+          return this.pipelineRepo.find(order ? { order } : undefined);
+        }
+      }
+      throw err;
+    }
+  }
+
   // ── Pipelines ─────────────────────────────────────────────────────────────
 
   listPipelines() {
-    return this.pipelineRepo.find({ order: { code: 'ASC' } });
+    return this.findPipelinesSafe({ code: 'ASC' });
   }
 
   async getPipeline(id: string) {
@@ -554,7 +592,7 @@ export class DistributionService {
       }
     }
 
-    const existing = await this.pipelineRepo.find();
+    const existing = await this.findPipelinesSafe();
     const toRemove = existing.filter((p) => {
       if (replaceAll) return true;
       return (
@@ -803,14 +841,16 @@ export class DistributionService {
       !zone || (z ?? '').toLowerCase() === zone;
 
     const [sources, reservoirs, pumps, pipelines, leaks] = await Promise.all([
-      this.sourceRepo.find(),
-      this.reservoirRepo.find(),
-      this.pumpRepo.find(),
-      this.pipelineRepo.find(),
-      this.leakRepo.find({
-        where: { status: In(['reported', 'verified'] as LeakStatus[]) },
-        order: { reportedAt: 'DESC' },
-      }),
+      this.sourceRepo.find().catch((): WaterSource[] => []),
+      this.reservoirRepo.find().catch((): Reservoir[] => []),
+      this.pumpRepo.find().catch((): Pump[] => []),
+      this.findPipelinesSafe().catch((): DistributionPipeline[] => []),
+      this.leakRepo
+        .find({
+          where: { status: In(['reported', 'verified'] as LeakStatus[]) },
+          order: { reportedAt: 'DESC' },
+        })
+        .catch((): LeakReport[] => []),
     ]);
 
     return {

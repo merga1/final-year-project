@@ -7,6 +7,10 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
 export class EscalateAlertDto {
+  @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsString() issue?: string;
+  @IsOptional() @IsString() subject?: string;
+  @IsOptional() @IsString() description?: string;
   @IsOptional() @IsIn(['High', 'Medium', 'Low']) priority?: 'High' | 'Medium' | 'Low';
   @IsOptional() @IsString() technicianId?: string | null;
   @IsOptional() @IsString() notes?: string;

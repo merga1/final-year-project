@@ -17,6 +17,9 @@ export class InMemoryRepository<T extends Record<string, any>> {
 
   private matchesWhere(row: T, where: any): boolean {
     if (!where) return true;
+    if (Array.isArray(where)) {
+      return where.length === 0 ? true : where.some((w) => this.matchesWhere(row, w));
+    }
     for (const [k, v] of Object.entries(where)) {
       if (v && typeof v === 'object' && '@instanceof' in v) {
         const type = (v as any)._type;

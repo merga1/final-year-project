@@ -797,6 +797,11 @@ export class DevicesService {
         'WATER_QUALITY',
         reasonText,
         alertSeverity,
+        {
+          customerId: device.customerId ?? null,
+          category: 'water_quality',
+          detectionReason: reasonText,
+        },
       );
       if (alert) {
         if (device.customerId) {
@@ -823,6 +828,7 @@ export class DevicesService {
         'WATER_QUALITY',
         `Turbidity ${dto.turbidityNtu} NTU exceeds ${THRESHOLDS.turbidityNtu} NTU threshold`,
         'critical',
+        { customerId: device.customerId ?? null, category: 'water_quality' },
       );
       if (alert) {
         if (device.customerId) {
@@ -938,6 +944,7 @@ export class DevicesService {
         'LOW_BATTERY',
         `Battery at ${dto.batteryPercent}%`,
         'warning',
+        { customerId: device.customerId ?? null, category: 'battery' },
       );
       if (alert) {
         if (device.customerId) {

@@ -97,6 +97,16 @@ class AuthService {
     await _client.post('/auth/forgot-password', {'email': email.trim()});
   }
 
+  Future<void> resetPassword({
+    required String token,
+    required String newPassword,
+  }) async {
+    await _client.post('/auth/reset-password', {
+      'token': token.trim(),
+      'newPassword': newPassword,
+    });
+  }
+
   /// Creates an active customer account, queues a water-meter request, and
   /// stores the session so the user can open support/profile immediately.
   Future<bool> registerMeterRequest({

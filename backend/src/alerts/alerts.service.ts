@@ -1,10 +1,12 @@
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, MoreThan } from 'typeorm';
+import { FindOptionsWhere, MoreThan, Repository } from 'typeorm';
 import { Alert, AlertType, AlertSeverity } from './alert.entity';
 import { Device } from '../devices/device.entity';
 import { Customer } from '../customers/customer.entity';
 import { SupportTicket } from '../support-tickets/support-ticket.entity';
+import { TechniciansService } from '../technicians/technicians.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { AuditService } from '../audit/audit.service';
 
 export interface EnrichedAlert extends Alert {
@@ -22,6 +24,8 @@ export class AlertsService {
     @Optional() @InjectRepository(Device) private readonly deviceRepo?: Repository<Device>,
     @Optional() @InjectRepository(Customer) private readonly customerRepo?: Repository<Customer>,
     @Optional() @InjectRepository(SupportTicket) private readonly ticketRepo?: Repository<SupportTicket>,
+    @Optional() private readonly technicians?: TechniciansService,
+    @Optional() private readonly notifications?: NotificationsService,
   ) {}
 
   async findAll(): Promise<EnrichedAlert[]> {
@@ -50,10 +54,29 @@ export class AlertsService {
   }
 
   async findForCustomer(customerId: string, meterId?: string | null): Promise<Alert[]> {
-    const all = await this.repo.find({ order: { createdAt: 'DESC' }, take: 50 });
-    return all.filter(
-      (a) => a.customerId === customerId || (meterId && a.meterId === meterId),
-    );
+    const meterIds = new Set<string>();
+    if (meterId?.trim()) meterIds.add(meterId.trim());
+
+    if (this.customerRepo) {
+      const cust = await this.customerRepo.findOneBy({ id: customerId }).catch(() => null);
+      if (cust?.meterId?.trim()) meterIds.add(cust.meterId.trim());
+    }
+    if (this.deviceRepo) {
+      const ownedDevices = await this.deviceRepo.find({ where: { customerId } }).catch(() => []);
+      for (const dev of ownedDevices) {
+        if (dev.meterId?.trim()) meterIds.add(dev.meterId.trim());
+      }
+    }
+
+    const where: FindOptionsWhere<Alert>[] = [{ customerId }];
+    for (const m of meterIds) {
+      where.push({ meterId: m });
+    }
+    return this.repo.find({
+      where,
+      order: { createdAt: 'DESC' },
+      take: 50,
+    });
   }
 
   findUnacknowledged() {
@@ -99,6 +122,10 @@ export class AlertsService {
     id: string,
     adminName: string,
     body?: {
+      type?: string;
+      issue?: string;
+      subject?: string;
+      description?: string;
       priority?: 'High' | 'Medium' | 'Low';
       technicianId?: string | null;
       notes?: string;
@@ -110,7 +137,9 @@ export class AlertsService {
 
     if (alert.escalatedTicketId && this.ticketRepo) {
       const existing = await this.ticketRepo.findOneBy({ id: alert.escalatedTicketId }).catch(() => null);
-      if (existing) return { alert, ticket: existing, alreadyEscalated: true };
+      if (existing && (existing.status ?? '').toLowerCase() !== 'cancelled') {
+        return { alert, ticket: existing, alreadyEscalated: true };
+      }
     }
 
     const dev = this.deviceRepo
@@ -127,17 +156,38 @@ export class AlertsService {
       throw new NotFoundException('Ticket repository unavailable for escalation');
     }
 
+    const technicianId = body?.technicianId?.trim() || null;
+    let technicianName: string | null = null;
+    if (technicianId && this.technicians) {
+      const tech = await this.technicians.findOne(technicianId).catch(() => null);
+      if (!tech) {
+        throw new NotFoundException(`Technician ${technicianId} not found`);
+      }
+      technicianName = tech.name ?? null;
+    }
+
     const now = new Date();
-    const ticketType =
+    const defaultTicketType =
       alert.type === 'POSSIBLE_LEAK' || alert.category === 'possible_leak'
         ? 'LEAK'
         : alert.type === 'WATER_QUALITY'
           ? 'SENSOR'
           : alert.type === 'LOW_BATTERY'
             ? 'MAINTENANCE'
-            : 'SENSOR';
+            : alert.type === 'VALVE_FAULT'
+              ? 'VALVE'
+              : 'SENSOR';
+    const ticketType = body?.type?.trim() || defaultTicketType;
     const defaultPriority = alert.severity === 'critical' ? 'High' : 'Medium';
-    const status = body?.technicianId ? 'assigned' : 'pending';
+    const status = technicianId ? 'assigned' : 'pending';
+    const defaultDescription = [
+      alert.detectionReason || alert.message,
+      alert.ruleCode ? `Rule: ${alert.ruleCode}` : null,
+      dev?.zone ? `Zone: ${dev.zone}` : null,
+      body?.notes ? `Admin notes: ${body.notes}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const ticket = await this.ticketRepo.save(
       this.ticketRepo.create({
@@ -146,23 +196,47 @@ export class AlertsService {
         customerAddress: cust?.address,
         deviceId: alert.meterId,
         type: ticketType,
-        issue: `[Alert Escalation] ${alert.message}`,
-        subject: `[Alert] ${alert.message}`,
-        description: [
-          alert.detectionReason || alert.message,
-          alert.ruleCode ? `Rule: ${alert.ruleCode}` : null,
-          dev?.zone ? `Zone: ${dev.zone}` : null,
-          body?.notes ? `Admin notes: ${body.notes}` : null,
-        ]
-          .filter(Boolean)
-          .join('\n'),
+        issue: body?.issue?.trim() || `[Alert Escalation] ${alert.message}`,
+        subject: body?.subject?.trim() || body?.issue?.trim() || `[Alert] ${alert.message}`,
+        description: body?.description?.trim() || defaultDescription,
         priority: body?.priority ?? defaultPriority,
         status,
-        technicianId: body?.technicianId ?? null,
-        assignedAt: body?.technicianId ? now : null,
+        technicianId,
+        technicianName,
+        assignedAt: technicianId ? now : null,
         statusHistory: JSON.stringify([{ status, at: now.toISOString(), by: adminName }]),
       }),
     );
+
+    if (technicianId && this.technicians) {
+      const tech = await this.technicians.findOne(technicianId).catch(() => null);
+      if (tech) {
+        await this.technicians
+          .update(technicianId, { currentJobCount: Math.max(0, (tech.currentJobCount ?? 0) + 1) })
+          .catch(() => null);
+      }
+      await this.notifications?.create({
+        userId: technicianId,
+        audience: 'technician',
+        type: 'ticket_assignment',
+        title: 'New ticket assigned from Alert',
+        message: `${ticket.type}: ${ticket.description ?? ticket.issue}`,
+        relatedId: ticket.id,
+      }).catch(() => null);
+    }
+
+    if (customerId) {
+      await this.notifications?.create({
+        userId: customerId,
+        audience: 'customer',
+        type: 'ticket_status',
+        title: 'Support ticket created',
+        message: technicianId
+          ? `A support ticket was opened for your meter and assigned to ${technicianName ?? 'a technician'}.`
+          : 'A support ticket was opened for your account by operations.',
+        relatedId: ticket.id,
+      }).catch(() => null);
+    }
 
     await this.repo.update(id, {
       escalatedTicketId: ticket.id,

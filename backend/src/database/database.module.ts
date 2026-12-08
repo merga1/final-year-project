@@ -5,7 +5,10 @@ import { getDatabaseUrl } from '../config/env';
 import { pgSslOption } from './data-source';
 
 const dbUrl = getDatabaseUrl();
-const migrations = [path.join(__dirname, 'migrations/*{.ts,.js}')];
+// Match compiled `.js` migrations in dist/ (without accidentally matching `*.d.ts`), or `.ts` under ts-node.
+const migrations = [
+  path.join(__dirname, __filename.endsWith('.js') ? 'migrations/*.js' : 'migrations/*.ts'),
+];
 
 @Module({
   imports: [
@@ -18,7 +21,7 @@ const migrations = [path.join(__dirname, 'migrations/*{.ts,.js}')];
             // Production uses explicit versioned TypeORM migrations; never enable schema auto-sync by default.
             synchronize: false,
             migrations,
-            migrationsRun: process.env.DB_MIGRATIONS_RUN === 'true',
+            migrationsRun: process.env.DB_MIGRATIONS_RUN !== 'false',
             ssl: pgSslOption(),
             logging: false,
           }

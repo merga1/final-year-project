@@ -252,4 +252,26 @@ describe('Phase 2 Task 2.1 GIS Map Overview Suite', () => {
     });
     assert.equal(badBbox.status, 400);
   });
+
+  it('degrades gracefully when distribution layers throw a schema or query error', async () => {
+    const throwingService = new GisService(
+      deviceRepo as any,
+      readingRepo as any,
+      customerRepo as any,
+      alertRepo as any,
+      ticketRepo as any,
+      technicianRepo as any,
+      {
+        getGisLayers: async () => {
+          throw new Error('column "pipelineTier" does not exist');
+        },
+      } as any,
+    );
+
+    const overview = await throwingService.getOverview();
+    assert.equal(overview.stats.totalDevices, 3);
+    assert.equal(overview.stats.plottedDevices, 2);
+    assert.deepEqual(overview.pipelines, []);
+    assert.deepEqual(overview.sources, []);
+  });
 });
